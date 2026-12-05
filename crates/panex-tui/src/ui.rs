@@ -594,13 +594,22 @@ const MDVIEW_WORD: &str = "mdview ";
 /// matches its weight, 4.5:1 against the ground to the purple's 4.4:1.
 const MDVIEW_MAGENTA: Color = Color::Rgb(192, 64, 190);
 
-/// The mark, word and colour that name a job whose card carries its file —
-/// the two jobs oko publishes `file` for, and exactly those. Any other job is
+/// What names a tab sitting at zsh. The mark is the chevron a shell prompt is
+/// so often drawn as, single-width with no emoji presentation, for the column
+/// reason `HELIX_MARK` gives.
+const ZSH_MARK: &str = "❯ ";
+const ZSH_WORD: &str = "zsh ";
+/// zsh has no logo colour to take, so this is a lime picked to sit apart from
+/// the other marks and from the status colours.
+const ZSH_LIME: Color = Color::Rgb(152, 192, 64);
+
+/// The mark, word and colour that name a job a card knows. Any other job is
 /// nobody in particular and is drawn as its name.
-fn file_job_ident(job: &str) -> Option<(&'static str, &'static str, Color)> {
+fn job_ident(job: &str) -> Option<(&'static str, &'static str, Color)> {
     match job {
         "hx" => Some((HELIX_MARK, HELIX_WORD, HELIX_PURPLE)),
         "mdview" => Some((MDVIEW_MARK, MDVIEW_WORD, MDVIEW_MAGENTA)),
+        "zsh" => Some((ZSH_MARK, ZSH_WORD, ZSH_LIME)),
         _ => None,
     }
 }
@@ -622,8 +631,8 @@ fn file_job_ident(job: &str) -> Option<(&'static str, &'static str, Color)> {
 fn activity_line(row: &crate::oko::Row, width: usize, dim: Color) -> Line<'static> {
     // Who it is, then how it is: `✻ claude ◐ working`, `≈ hx`. The name leads
     // because it is the same on every card of that kind and the eye can skip
-    // it; the indicator sits against the status it belongs to. A tab that is
-    // only sitting at a shell is nobody, and shows its job instead.
+    // it; the indicator sits against the status it belongs to. A tab running
+    // a job with no mark is nobody, and shows the job's name instead.
     let (ident, glyph, text, color) = match (row.status.as_deref(), row.job.as_deref()) {
         (Some(status), _) => {
             let ident = (CLAUDE_MARK, CLAUDE_WORD, CLAUDE_ORANGE);
@@ -632,7 +641,8 @@ fn activity_line(row: &crate::oko::Row, width: usize, dim: Color) -> Line<'stati
         }
         // The mark already says which program, so drawing the job name beside
         // it would only say it twice. The text slot carries the file instead,
-        // and reads `≈ hx main.rs` or `¶ mdview README.md`. Truncated from the
+        // and reads `≈ hx main.rs` or `¶ mdview README.md`; a shell has no
+        // file and reads `❯ zsh`. Truncated from the
         // left like a job name: this slot is one slot, and what fills it is
         // read by its tail.
         //
@@ -643,7 +653,7 @@ fn activity_line(row: &crate::oko::Row, width: usize, dim: Color) -> Line<'stati
         // meaning state on a Claude card. Brightness separates the two without
         // claiming either. A pane oko has no file for leaves the slot empty,
         // and the line exactly as it was before oko published one.
-        (None, Some(job)) => match file_job_ident(job) {
+        (None, Some(job)) => match job_ident(job) {
             Some(ident) => {
                 let file = row.file.as_deref().unwrap_or_default();
                 (Some(ident), String::new(), truncate_left(file, width), Color::White)
@@ -1668,6 +1678,18 @@ mod oko_tests {
             let s = screen(&mut app, 60, 10);
             assert_eq!(activity_line_of(&s, mark), [mark, job, ">2m"], "stood in for it:\n{s}");
         }
+    }
+
+    /// A shell is named like the other programs, and has no file to follow.
+    #[test]
+    fn a_zsh_card_says_zsh_beside_its_mark() {
+        let mut app = showing(file_card("zsh", None));
+        let s = screen(&mut app, 60, 10);
+        assert_eq!(activity_line_of(&s, "❯"), ["❯", "zsh", ">2m"], "in:\n{s}");
+
+        let colours = colours_of(&mut app, 60, 10, &["❯", "zsh"]);
+        assert_eq!(colours["❯"], ZSH_LIME);
+        assert_eq!(colours["zsh"], Color::DarkGray);
     }
 
     /// The word is on every card of its kind and the file is the part that
