@@ -64,7 +64,7 @@ unbound and not listed in help.
 | The row has | The line shows |
 |---|---|
 | `status` | `✻ claude`, a glyph and the status |
-| a `job` in `ui.rs:job_ident` | its mark and name (`≈ hx`, `❯ zsh`, one markdown viewer), then `file` in white |
+| a `job` in `ui.rs:job_ident` | its mark and name (`≈ hx`, `❯ zsh`, `¶ mdview`), then `file` in white |
 | another `job` | the job name |
 | neither | nothing |
 

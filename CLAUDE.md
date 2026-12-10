@@ -78,7 +78,7 @@ Do not put into any file or commit message:
 - a path from the owner's machine, other than the methodology path below
 - anything about session logs or real prompts
 
-Of the owner's other projects, only oko and qipi may be named.
+Of the owner's other projects, only oko, qipi and mdview may be named.
 
 ## Development flow
 
