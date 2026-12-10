@@ -164,6 +164,25 @@ impl App {
         let start_path = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|_| home_path.clone());
+        let config = PanexConfig::load();
+        Self::build(home_path, start_path, config, crate::oko::is_available())
+    }
+
+    /// One pane on `start`, for tests: the default config rather than the
+    /// user's, `start` as the home folder, and no oko, without probing for
+    /// it. Nothing outside `start` is read.
+    #[cfg(test)]
+    pub fn for_test(start: &str) -> Self {
+        Self::build(start.to_string(), start.to_string(), PanexConfig::default(), false)
+            .unwrap()
+    }
+
+    fn build(
+        home_path: String,
+        start_path: String,
+        config: PanexConfig,
+        oko_available: bool,
+    ) -> Result<Self, String> {
         let pane_id = "pane-1".to_string();
 
         let mut pane = PaneState::new(&start_path);
@@ -176,8 +195,6 @@ impl App {
         let mut raw_entries_map = HashMap::new();
         raw_entries_map.insert(pane_id.clone(), raw_entries);
         pane_map.insert(pane_id.clone(), pane);
-
-        let config = PanexConfig::load();
 
         Ok(Self {
             layout_root: LayoutNode::Leaf {
@@ -199,7 +216,7 @@ impl App {
             should_quit: false,
             config,
             last_click: None,
-            oko_available: crate::oko::is_available(),
+            oko_available,
             oko_pane_id: None,
             oko_stream: None,
             oko_view: crate::oko::View::Connecting,

@@ -1419,35 +1419,133 @@ fn paste_clipboard(app: &mut App) {
         .unwrap_or_default();
 
     let is_cut = clipboard.mode == ClipMode::Cut;
+    let kind = if is_cut {
+        panex_core::PasteKind::Cut
+    } else {
+        panex_core::PasteKind::Copy
+    };
     let entries: Vec<_> = clipboard.entries.clone();
-    let mut errors = Vec::new();
+    let mut tally = PasteTally::default();
+    // After a cut, what did not move stays on the clipboard, so it can be
+    // pasted somewhere else.
+    let mut kept = Vec::new();
 
     for entry in &entries {
-        let result = if is_cut {
-            panex_core::move_entry(&entry.path, &dest_dir)
-        } else {
-            panex_core::copy_entry(&entry.path, &dest_dir)
+        let result =
+            panex_core::paste_entry(&entry.path, &dest_dir, kind, panex_core::OnClash::Refuse);
+        let moved = match result {
+            Ok(panex_core::Pasted::Placed(_)) => {
+                tally.placed += 1;
+                true
+            }
+            Ok(panex_core::Pasted::Renamed(path)) => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or(path);
+                tally.renamed.push(name);
+                true
+            }
+            Ok(panex_core::Pasted::AlreadyHere) => {
+                tally.already_here.push(entry.name.clone());
+                false
+            }
+            Ok(panex_core::Pasted::Clash(_)) => {
+                tally.skipped.push(entry.name.clone());
+                false
+            }
+            // Nothing else is returned for `OnClash::Refuse`. Should a later
+            // core add one, it is reported rather than taken as a success.
+            Ok(other) => {
+                tally.errors.push(format!("Unexpected paste result: {:?}", other));
+                false
+            }
+            Err(e) => {
+                tally.errors.push(e);
+                false
+            }
         };
-        if let Err(e) = result {
-            errors.push(e);
+        if !moved {
+            kept.push(entry.clone());
         }
     }
 
     if is_cut {
-        app.file_clipboard = None;
+        app.file_clipboard = if kept.is_empty() {
+            None
+        } else {
+            Some(FileClipboard {
+                entries: kept,
+                mode: ClipMode::Cut,
+            })
+        };
     }
 
-    if errors.is_empty() {
-        app.set_status(format!("Pasted {} item(s)", entries.len()));
-    } else {
-        app.set_status(format!("Paste errors: {}", errors.join(", ")));
-    }
+    app.set_status(paste_status(entries.len(), &tally));
 
     // Refresh all panes
     let pane_ids: Vec<String> = app.pane_map.keys().cloned().collect();
     for pid in pane_ids {
         app.refresh_pane(&pid);
     }
+}
+
+/// What one paste did, item by item, for its status line.
+#[derive(Default)]
+struct PasteTally {
+    /// Placed under their own names.
+    placed: usize,
+    /// The new names of copies made in their own folder.
+    renamed: Vec<String>,
+    /// Cuts already in the destination.
+    already_here: Vec<String>,
+    /// Skipped because the name is taken.
+    skipped: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// The status line after a paste of `count` items. One item says what
+/// happened to it; several are counted, part by part, joined with `; `.
+fn paste_status(count: usize, t: &PasteTally) -> String {
+    if count == 1 {
+        if let Some(name) = t.renamed.first() {
+            return format!("Pasted as {}", name);
+        }
+        if let Some(name) = t.already_here.first() {
+            return format!("Already here: {}", name);
+        }
+        if let Some(name) = t.skipped.first() {
+            return format!("Skipped {}: the name is taken here", name);
+        }
+        if !t.errors.is_empty() {
+            return format!("Paste errors: {}", t.errors.join(", "));
+        }
+        return "Pasted 1 item(s)".to_string();
+    }
+
+    let mut parts = Vec::new();
+    let pasted = t.placed + t.renamed.len();
+    if pasted > 0 {
+        let mut part = format!("Pasted {} item(s)", pasted);
+        if !t.renamed.is_empty() {
+            part.push_str(&format!(" ({} under a new name)", t.renamed.len()));
+        }
+        parts.push(part);
+    }
+    if !t.already_here.is_empty() {
+        parts.push(format!("{} already here", t.already_here.len()));
+    }
+    if !t.skipped.is_empty() {
+        parts.push(format!("{} skipped: name taken", t.skipped.len()));
+    }
+    if !t.errors.is_empty() {
+        parts.push(format!("errors: {}", t.errors.join(", ")));
+    }
+    if parts.is_empty() {
+        // An empty clipboard: today's text.
+        return format!("Pasted {} item(s)", pasted);
+    }
+    parts.join("; ")
 }
 
 fn start_rename(app: &mut App) {
@@ -2197,5 +2295,274 @@ mod oko_pane_tests {
 
         assert_eq!(app.oko_selected.as_deref(), Some("a"), "selection moved");
         assert!(app.last_click.is_none(), "a miss should not bank a click");
+    }
+}
+
+/// px-001 Phase 2: paste from the keyboard, end to end, in temp folders.
+/// No assertion prints an absolute path: entries are compared by name.
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A folder under the system temp dir, removed when the test ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("panex-paste-{}-{}", tag, std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn s(&self, rel: &str) -> String {
+            self.0.join(rel).to_string_lossy().to_string()
+        }
+
+        fn mkdir(&self, rel: &str) {
+            std::fs::create_dir_all(self.0.join(rel)).unwrap();
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            std::fs::write(self.0.join(rel), text).unwrap();
+        }
+
+        fn read(&self, rel: &str) -> String {
+            std::fs::read_to_string(self.0.join(rel))
+                .unwrap_or_else(|e| format!("unreadable: {:?}", e.kind()))
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        handle_key_event(app, KeyEvent::from(code));
+    }
+
+    fn ctrl(app: &mut App, c: char) {
+        handle_key_event(app, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+    }
+
+    /// Put the active pane's cursor on `name`.
+    fn focus(app: &mut App, name: &str) {
+        let pane_id = app.active_pane_id.clone();
+        let pane = app.pane_map.get_mut(&pane_id).unwrap();
+        let i = pane.entries.iter().position(|e| e.name == name).unwrap();
+        pane.focus_index = i as i32;
+        pane.table_state.select(Some(i));
+    }
+
+    fn names(app: &App, pane_id: &str) -> Vec<String> {
+        let mut names: Vec<String> =
+            app.pane_map[pane_id].entries.iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names
+    }
+
+    fn size(app: &App, pane_id: &str, name: &str) -> Option<u64> {
+        app.pane_map[pane_id]
+            .entries
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| e.size)
+    }
+
+    fn status(app: &App) -> String {
+        app.status_message.clone().unwrap_or_default()
+    }
+
+    fn clipboard(app: &App) -> Option<(bool, Vec<String>)> {
+        app.file_clipboard.as_ref().map(|c| {
+            (
+                c.mode == ClipMode::Cut,
+                c.entries.iter().map(|e| e.name.clone()).collect(),
+            )
+        })
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Gate 6: a copy pasted into its own folder, seen in two panes.
+    #[test]
+    fn a_copy_into_its_own_folder_shows_in_both_panes_under_a_new_name() {
+        let t = TempDir::new("gate6");
+        t.write("x.txt", "hello");
+        let mut app = App::for_test(&t.0.to_string_lossy());
+        press(&mut app, KeyCode::Char('|'));
+        focus(&mut app, "x.txt");
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Char('p'));
+        let panes = collect_leaf_ids(&app.layout_root);
+        let shown: Vec<_> = panes
+            .iter()
+            .map(|p| {
+                (
+                    names(&app, p),
+                    size(&app, p, "x (2).txt") == size(&app, p, "x.txt"),
+                )
+            })
+            .collect();
+        let expected = (strings(&["x (2).txt", "x.txt"]), true);
+        assert_eq!(
+            (panes.len(), shown, status(&app), t.read("x (2).txt")),
+            (
+                2,
+                vec![expected.clone(), expected],
+                "Pasted as x (2).txt".to_string(),
+                "hello".to_string()
+            )
+        );
+    }
+
+    /// Gate 7: a cut pasted into its own folder stays on the clipboard.
+    #[test]
+    fn a_cut_into_its_own_folder_is_already_here_and_stays_cut() {
+        let t = TempDir::new("gate7-cut");
+        t.write("x.txt", "hello");
+        let mut app = App::for_test(&t.0.to_string_lossy());
+        focus(&mut app, "x.txt");
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('p'));
+        let pane = app.active_pane_id.clone();
+        assert_eq!(
+            (status(&app), clipboard(&app), names(&app, &pane)),
+            (
+                "Already here: x.txt".to_string(),
+                Some((true, strings(&["x.txt"]))),
+                strings(&["x.txt"])
+            )
+        );
+    }
+
+    /// Gate 7: a folder pasted into itself is refused, and nothing is made.
+    #[test]
+    fn a_folder_pasted_into_itself_is_refused() {
+        let t = TempDir::new("gate7-inside");
+        t.mkdir("F");
+        t.write("F/a.txt", "hello");
+        let mut app = App::for_test(&t.0.to_string_lossy());
+        focus(&mut app, "F");
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('p'));
+        let pane = app.active_pane_id.clone();
+        let listed: Vec<String> = std::fs::read_dir(t.0.join("F"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(
+            (
+                status(&app).contains("Cannot paste 'F' inside itself"),
+                names(&app, &pane),
+                listed,
+            ),
+            (true, strings(&["a.txt"]), strings(&["a.txt"])),
+            "status: {}",
+            status(&app)
+        );
+    }
+
+    /// Gate 8: a cut moved from one pane's folder to another's.
+    #[test]
+    fn a_cut_between_panes_leaves_one_and_appears_in_the_other() {
+        let t = TempDir::new("gate8");
+        t.mkdir("P");
+        t.mkdir("Q");
+        t.write("P/a.txt", "hello");
+        let mut app = App::for_test(&t.s("P"));
+        let a = app.active_pane_id.clone();
+        press(&mut app, KeyCode::Char('|'));
+        let b = collect_leaf_ids(&app.layout_root)
+            .into_iter()
+            .find(|id| *id != a)
+            .unwrap();
+        app.navigate_to(&b, &t.s("Q"));
+        focus(&mut app, "a.txt");
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Tab);
+        let active_is_b = app.active_pane_id == b;
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(
+            (
+                active_is_b,
+                names(&app, &a),
+                names(&app, &b),
+                status(&app),
+                clipboard(&app)
+            ),
+            (
+                true,
+                Vec::<String>::new(),
+                strings(&["a.txt"]),
+                "Pasted 1 item(s)".to_string(),
+                None
+            )
+        );
+    }
+
+    /// Gate 9: three items, one name taken at the destination.
+    #[test]
+    fn a_taken_name_is_skipped_and_the_rest_paste() {
+        let t = TempDir::new("gate9");
+        t.mkdir("S");
+        t.mkdir("D");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            t.write(&format!("S/{}", name), "new");
+        }
+        t.write("D/b.txt", "old");
+        let mut app = App::for_test(&t.s("S"));
+        let a = app.active_pane_id.clone();
+        press(&mut app, KeyCode::Char('|'));
+        let b = collect_leaf_ids(&app.layout_root)
+            .into_iter()
+            .find(|id| *id != a)
+            .unwrap();
+        app.navigate_to(&b, &t.s("D"));
+        ctrl(&mut app, 'a');
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Char('p'));
+        assert_eq!(
+            (status(&app), names(&app, &b), t.read("D/b.txt")),
+            (
+                "Pasted 2 item(s); 1 skipped: name taken".to_string(),
+                strings(&["a.txt", "b.txt", "c.txt"]),
+                "old".to_string()
+            )
+        );
+    }
+
+    /// The several-item status of px-001's section 2.10, one example for a
+    /// copy and one for a cut.
+    #[test]
+    fn several_items_are_counted_part_by_part() {
+        let copy = PasteTally {
+            placed: 2,
+            renamed: strings(&["x (2).txt"]),
+            skipped: strings(&["a", "b"]),
+            ..Default::default()
+        };
+        let cut = PasteTally {
+            placed: 2,
+            already_here: strings(&["c"]),
+            errors: strings(&["Cannot paste 'F' inside itself"]),
+            ..Default::default()
+        };
+        assert_eq!(
+            (paste_status(5, &copy), paste_status(4, &cut)),
+            (
+                "Pasted 3 item(s) (1 under a new name); 2 skipped: name taken".to_string(),
+                "Pasted 2 item(s); 1 already here; errors: Cannot paste 'F' inside itself"
+                    .to_string()
+            )
+        );
     }
 }
