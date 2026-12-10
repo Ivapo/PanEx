@@ -3,7 +3,7 @@ title: tui-file-actions
 sources:
   - crates/panex-tui/src/input.rs
 covers: >
-  What clipboard, paste, rename, delete, create and open do from the terminal program, and which panes are refreshed after each.
+  What rename, delete, create and open do from the terminal program, and which panes are refreshed after each of those and after a paste.
 max_lines: 70
 generated: 2026-12-10
 ---
@@ -12,26 +12,7 @@ generated: 2026-12-10
 
 `crates/panex-tui/src/input.rs`; the operations are `panex-core`'s (see `core-fs`). All
 run on the UI thread, with no progress and no cancel. "Focused" is the entry under the
-cursor; the selection is `selected_paths`.
-
-## Clipboard (`input.rs:copy_to_clipboard`)
-
-- Takes the selected entries that are visible, in list order; with no selection, the
-  focused entry.
-- Replaces the clipboard, which is panex's own, not the system's: `Copied N item(s)` or
-  `Cut N item(s)`. Cut entries look no different.
-- If no selected entry is visible (filtered out, or gone) the result is
-  `Copied 0 item(s)` and an empty clipboard.
-
-## Paste (`input.rs:paste_clipboard`)
-
-- The destination is the active pane's folder, never the focused folder.
-- Each entry goes to `copy_entry`, or `move_entry` after a cut. Nothing is checked or
-  asked first, so core's rules apply: a copy into the folder it came from is refused
-  (`Paste errors: Cannot copy '{name}' onto itself`), a cut there is a successful no-op,
-  and a same-named file elsewhere is replaced.
-- Errors do not stop the rest: `Pasted N item(s)`, `Paste errors: …`, `Nothing to paste`.
-- A cut clears the clipboard even if some moves failed; a copy stays.
+cursor; the selection is `selected_paths`. Clipboard and paste are in `tui-paste`.
 
 ## Rename (`input.rs:start_rename`, `input.rs:handle_rename`)
 

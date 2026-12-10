@@ -70,6 +70,10 @@ Never without being asked:
 - run `cargo publish`
 - bump a version in any `Cargo.toml`, `package.json` or `tauri.conf.json`
 
+`core-windows.yml` needs no yes: a push on any branch that touches `crates/panex-core/`,
+the root `Cargo.toml` or `Cargo.lock` starts it; it runs `panex-core`'s tests on
+Windows and starts no release.
+
 ## This repo is public
 
 Do not put into any file or commit message:

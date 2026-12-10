@@ -4,14 +4,16 @@
 
 - **[core-config](core-config.md)** — generated 2026-12-10 · 1 source · 40/40 lines
   The shape of the config file, how it is loaded and saved, and how favorites and per-extension openers are looked up.
-- **[core-fs](core-fs.md)** — generated 2026-12-10 · 1 source · 80/80 lines
-  The file operations of panex-core: what each one does, the error strings it returns, and how it behaves on overwrite and across volumes.
+- **[core-fs](core-fs.md)** — generated 2026-12-10 · 1 source · 45/80 lines
+  The file operations of panex-core other than copy and move: listing, rename, delete and create, what each one does, and the error strings it returns.
 - **[core-open](core-open.md)** — generated 2026-12-10 · 1 source · 60/60 lines
   How panex-core opens files and terminals on each operating system, including the two layers of quoting a command line passes through.
+- **[core-paste](core-paste.md)** — generated 2026-12-10 · 1 source · 87/100 lines
+  Copy, move and paste in panex-core: when a destination is the source, its own folder, inside the source or a clash, the names a copy into its own folder gets, and what each writes or refuses, with every error string.
 - **[tui-cards](tui-cards.md)** — generated 2026-12-10 · 4 sources · 93/100 lines
   The card pane: the contract with the oko stream, how cards are drawn, and how selection, scrolling, keys and clicks behave in it.
-- **[tui-file-actions](tui-file-actions.md)** — generated 2026-12-10 · 1 source · 70/70 lines
-  What clipboard, paste, rename, delete, create and open do from the terminal program, and which panes are refreshed after each.
+- **[tui-file-actions](tui-file-actions.md)** — generated 2026-12-10 · 1 source · 51/70 lines
+  What rename, delete, create and open do from the terminal program, and which panes are refreshed after each of those and after a paste.
 - **[tui-keys](tui-keys.md)** — generated 2026-12-10 · 1 source · 90/100 lines
   The modes the keyboard can be in and the key table of each one.
 - **[tui-layout](tui-layout.md)** — generated 2026-12-10 · 2 sources · 38/50 lines
@@ -20,5 +22,7 @@
   How the terminal program starts, how its event loop runs, what state App holds, and the rules by which a pane's list is refreshed, sorted and filtered.
 - **[tui-mouse](tui-mouse.md)** — generated 2026-12-10 · 1 source · 39/50 lines
   What the mouse does: how an event is matched to a pane and a row, how a double click is recognised, and how the wheel scrolls.
+- **[tui-paste](tui-paste.md)** — generated 2026-12-10 · 1 source · 56/80 lines
+  The terminal program's clipboard and paste: what copy, cut and paste take and do, the status line after a paste, and what stays on the clipboard.
 - **[tui-render](tui-render.md)** — generated 2026-12-10 · 1 source · 85/90 lines
   How the screen outside the card pane is drawn: file panes, their column header and scroll thumb, the status bar, the dialogs and the help overlay.

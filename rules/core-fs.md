@@ -3,7 +3,7 @@ title: core-fs
 sources:
   - crates/panex-core/src/lib.rs
 covers: >
-  The file operations of panex-core: what each one does, the error strings it returns, and how it behaves on overwrite and across volumes.
+  The file operations of panex-core other than copy and move: listing, rename, delete and create, what each one does, and the error strings it returns.
 max_lines: 80
 generated: 2026-12-10
 ---
@@ -11,7 +11,7 @@ generated: 2026-12-10
 # Core file operations
 
 All in `crates/panex-core/src/lib.rs`. Each returns `Result<_, String>`; paths are
-strings, converted with `to_string_lossy`.
+strings, converted with `to_string_lossy`. Copy, move and paste are in `core-paste`.
 
 ## Listing
 
@@ -26,43 +26,8 @@ strings, converted with `to_string_lossy`.
 - `lib.rs:calculate_directory_size` sums `disk_size` of the non-folders below, skipping what it
   cannot read and not following links. Error: `Not a directory: {path}`.
 
-Rename, delete, copy and move test existence with `exists()`, which follows symlinks, so
-a broken link is reported as not existing.
-
-## Copy (`lib.rs:copy_entry`)
-
-- The destination is `dest_dir` plus the source's file name; that path is returned.
-- **A destination that is the source** is refused before any write:
-  `Cannot copy '{name}' onto itself`: the name is taken (`symlink_metadata`) by the same
-  entry (`lib.rs:same_entry`: `(dev, ino)` on Unix, else `lib.rs:same_entry_by_path`,
-  blind to hard links). So its own folder however spelled, a link to the source, or a
-  hard link of it elsewhere; never a dangling link.
-- Nothing else is checked: not an existing destination, nor one inside the source.
-- File onto a file: overwritten, nothing asked or trashed.
-- Folder onto a folder: merged; same-named files are overwritten, others stay.
-- File onto a folder, or folder onto a file: error.
-- **A folder into itself or a descendant** copies its own copy, nesting folders until a
-  filesystem call fails. What was made stays.
-- Symlinks are followed: a link is copied as its target's content. A broken link inside a
-  folder stops the copy there.
-- The first failure aborts; nothing is rolled back.
-- Errors: `Source does not exist: {source}`, `Destination is not a directory: {dest_dir}`,
-  `Cannot determine file name`, `Cannot copy '{name}' onto itself`,
-  `Failed to create directory: {e}`, `Failed to read source directory: {e}`,
-  `Failed to read entry: {e}`, `Failed to copy file: {e}`.
-
-## Move (`lib.rs:move_entry`)
-
-- Into the source's own folder (parent and `dest_dir` canonicalize equal) it returns
-  `dest_dir` plus the name, renaming and copying nothing; a failed canonicalize: not own.
-- Else `fs::rename` there, which on Unix silently replaces a file with a file, or an
-  empty folder with a folder.
-- On **any** rename error (another volume, a non-empty folder in the way, no permission)
-  it runs `copy_entry`, then removes the source; a copy refusal keeps the source, as for
-  `A/F` moved into `B` where `B/F` is a link to `A/F`.
-- So moving a folder onto a non-empty folder of the same name merges the two.
-- A folder moved into its own subtree nests as in copy, fails, and keeps the source.
-- Errors: those of copy, and `Copied but failed to remove source: {e}`.
+Rename and delete test existence with `exists()`, which follows symlinks, so a broken
+link is reported as not existing.
 
 ## Rename (`lib.rs:rename_entry`)
 

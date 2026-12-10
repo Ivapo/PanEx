@@ -29,6 +29,7 @@ panex --version   # version
 - Resizable panes — `+` grows the active pane by 25%, `-` shrinks it
 - Keyboard-driven navigation with vim-style keys (`j`/`k`) or arrow keys
 - File operations: copy (`y`), cut (`x`), paste (`p`), rename (`r`/`F2`), delete (`d`)
+- Safe paste: a copy pasted into its own folder is named `name (2)`, a folder is never pasted inside itself, and a name already taken is skipped, never overwritten or merged
 - Delete confirmation dialog with arrow key selection
 - Search with `/` or `Ctrl+f`
 - Sortable columns — cycle field with `s`, toggle direction with `S`
