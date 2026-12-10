@@ -13,7 +13,7 @@ phases:
     cut: null
     by: null
   - name: "Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped"
-    reviewed: null
+    reviewed: 2026-12-10
     shipped: null
     cut: null
     by: null
@@ -205,6 +205,12 @@ file, and then `move_entry` removes `A/F`. From Phase 1, `copy_entry` refuses, a
 `move_entry` returns that error with `A/F` intact. The message says "copy" for a
 move; that stays.
 
+*CORRECTED 2026-12-10, review round 1 of Phase 2:* "that stays" holds until Phase 2.
+From Phase 2, `B/F` here is a clash, refused before the rename with
+`'F' already exists in {dest_dir}`, and a move no longer reaches the copy's
+"onto itself" message. `A/F` is still intact. Phase 2's scope names the test this
+changes.
+
 This is the whole of Phase 1, and it is the smallest change after which (a) cannot
 lose data.
 
@@ -380,11 +386,20 @@ One item:
 | an error | `Paste errors: {error}` (today's text) |
 
 Several items: parts joined with `; `, each present only when its count is non-zero:
-`Pasted {n} item(s)` (every item now in `dest_dir`, any name), then ` ({k} under a new
-name)` attached to it, `{m} already here`, `{s} skipped: name taken`,
-`errors: {e1}, {e2}`. Example:
-`Pasted 3 item(s) (1 under a new name); 1 already here; 2 skipped: name taken`.
+`Pasted {n} item(s)`, then ` ({k} under a new name)` attached to it,
+`{m} already here`, `{s} skipped: name taken`, `errors: {e1}, {e2}`. `n` counts the
+items `Placed` and `Renamed`; an item already here is counted in `m` only. A copy has
+no item already here and a cut none under a new name, so examples are
+`Pasted 3 item(s) (1 under a new name); 2 skipped: name taken` for a copy and
+`Pasted 2 item(s); 1 already here; errors: Cannot paste 'F' inside itself` for a cut.
 Phase 3 adds `{r} replaced` after the pasted part.
+
+An error is core's string, verbatim. A cut that crosses volumes falls back to a copy
+(`crates/panex-core/src/lib.rs:move_entry`), so if that copy fails, it reports in
+copy's words (`Failed to copy file: …`), because the copy is what failed. That is
+intended. From Phase 2 the clash check runs before the fallback, so a cut never
+shows copy's `Cannot copy '{name}' onto itself` (§2.3's note). No gate covers the
+cross-volume failure, because a test has no second volume.
 
 After a cut, the entries that moved leave the clipboard and the rest stay; an emptied
 clipboard is `None`. After a copy the clipboard stays, as today.
@@ -447,8 +462,9 @@ call.
   and the start directory. Phase 2 adds a `#[cfg(test)]` constructor on
   `crates/panex-tui/src/app.rs:App` that takes a start folder, uses
   `PanexConfig::default()`, and sets `oko_available: false` without probing. Gate of
-  Phases 2 and 3: the count of `App::new()` in `crates/panex-tui/src/` stays at 22
-  (1 in `main.rs`, 21 in tests, on 2026-12-10), counted with
+  Phases 2 and 3: the count of `App::new()` in `crates/panex-tui/src/` is at most 22
+  (1 in `main.rs`, 21 in tests, on 2026-12-10; the gap must not grow, and moving an
+  old test to the new constructor lowers it), counted with
   `grep -rn 'App::new()' crates/panex-tui/src | wc -l`. Phase 1 does not touch the
   TUI crate at all, and gates that instead (its gate 12).
 - **oko**: tests run with a `PATH` that has no `oko`. oko can be installed beside the
@@ -494,6 +510,14 @@ release step, and every step below still needs the owner's yes when it comes.
 - `release.yml` (a `v*` tag) publishes core and then the TUI, and also builds the
   GUI; its core step fails if that core version is already published, which stops
   the TUI step. `release-tui.yml` publishes nothing.
+- **`Cargo.lock` pins `pin-project-lite` 0.2.17, which is yanked on crates.io.**
+  0.2.19 is current. Seen in review round 1 of Phase 2, 2026-12-10.
+  - It is in the GUI's dependency tree only, not in `panex-core`'s or `panex-tui`'s,
+    so publishing either crate never meets it.
+  - A yanked version that is already locked still builds, `release.yml`'s GUI build
+    included.
+  - So the release of this section needs no `cargo update` for it. Updating it
+    changes the GUI's build, and is the owner's call, separate from px-001.
 - Versions to bump, all needing the owner's yes: `crates/panex-core/Cargo.toml`,
   `crates/panex-tui/Cargo.toml` (its own version and the core version it names), and,
   for a `v*` tag, the GUI's `package.json`, `tauri.conf.json` and `src-tauri`
@@ -504,7 +528,7 @@ release step, and every step below still needs the owner's yes when it comes.
 | Phase | `rules/` | User-facing docs |
 |---|---|---|
 | 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
-| 2 | split `core-fs.md` (78/80) into `core-fs.md` and a new `core-paste.md` (copy, move, `paste_entry`, names, guards, the clash refusal); split `tui-file-actions.md` (70/70) into it and a new `tui-paste.md` (clipboard, paste, status, clipboard after a cut) | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: whether the Windows CI job (OQ-4) gets a line beside the release workflows, settled with its form in Phase 2's review |
+| 2 | split `core-fs.md` (80/80 after Phase 1). Its Copy and Move sections leave for a new `core-paste.md` (sources `crates/panex-core/src/lib.rs`, `max_lines: 100`), which holds copy, move and `paste_entry`, the names of §2.4, and the rules for the same entry, own folder, inside itself and a clash, with every error string. `core-fs.md` keeps Listing, Rename, Delete and Create, and its `covers` drops copy, move, overwrite and volumes. Split `tui-file-actions.md` (70/70): its Clipboard and Paste sections leave for a new `tui-paste.md` (sources `crates/panex-tui/src/input.rs`, `max_lines: 80`), which holds the clipboard, paste, §2.10's status and the clipboard after a cut. `tui-file-actions.md` keeps the rest, including its table of panes re-read | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: one line, beside the release workflows, naming `core-windows.yml`, what starts it (a push on any branch that touches core or the root manifests) and that it runs core's tests on Windows and starts no release |
 | 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
 
 **`docs/file-operations.md` is left alone by every phase** (OQ-7, decided by the
@@ -569,6 +593,12 @@ instead, rather than a cap being raised.
   on Windows, a hard link of the source in another folder is not recognised as the same
   entry (Phase 1 gate 9 records it as behaviour on Unix). Landed in Phase 2's scope,
   §2.14 and §2.15.
+  **Review round 1 of Phase 2, 2026-12-10:**
+  - The job's form is in Phase 2's scope, and its run is Phase 2's gate 12.
+  - From Phase 2, the hard-link gap no longer risks data. A hard link of the source in
+    another folder takes the name, so where `same_entry` misses it, `copy_entry`
+    refuses it as a clash. Only the message differs from Unix.
+  - Phase 2's gate 5 tests this on every platform.
 - **OQ-5** — ~~Is `report (2) (2).txt` acceptable for a copy of `report (2).txt`
   (§2.4)? Decided yes, for agreement with the GUI; listed in case the owner disagrees.
   *(design call: owner, non-blocking.)*~~
@@ -694,52 +724,131 @@ appears in the other; nothing a paste refuses changes any pane.*
     Clash(String) }` (the `String` is the new path, or the taken one for `Clash`).
   - `pub fn paste_entry(source: &str, dest_dir: &str, kind: PasteKind, on_clash:
     OnClash) -> Result<Pasted, String>`. Checks, in order: the source exists (as
-    today, `exists()`); `dest_dir` is a folder; the name; own folder (copy →
-    `Renamed` under §2.4's name, cut → `AlreadyHere`); inside itself (§2.6, `Err`);
-    clash (§1.2, `Refuse` → `Clash`); else place under its own name (`Placed`).
-  - A private free-name function implementing §2.4.
+    today, `exists()`); `dest_dir` is a folder; the name; inside itself (§2.6: a copy
+    follows links, a cut takes the source as named; `Err`); own folder (copy →
+    `Renamed` under §2.4's name, cut → `AlreadyHere`); clash (§1.2, `Refuse` →
+    `Clash`); else place under its own name (`Placed`). Inside itself comes before own
+    folder, so that a link copied into the folder it points at (`P/L → P`, copied into
+    `P`) is refused, as §2.9 says, and not renamed and then nested.
+  - **One private function per rule**, called by every function that applies the
+    rule, so that `copy_entry`, `move_entry` and `paste_entry` cannot disagree:
+    - `own_folder(src, dest_dir) -> bool` (§1.2): Phase 1's inline check in
+      `move_entry`, moved out with no change in behaviour (a failed canonicalize: not
+      own). `move_entry` and `paste_entry` call it. Phase 1's gates 6 and 7 still
+      test it through `move_entry`, and gate 2 below tests it through `paste_entry`.
+    - `inside_itself(src, dest_dir, follow_links: bool) -> bool` (§1.2, §2.6): copies
+      pass `true`, cuts `false`.
+    - `taken(path) -> bool`: `symlink_metadata(path).is_ok()` (§1.2).
+    - the free-name function of §2.4.
   - A new folder's top level is made with `fs::create_dir`, not `create_dir_all`, so
     a folder that appeared since the check fails rather than merges (F9).
-  - `copy_entry` and `move_entry` gain §2.6's refusal, and the clash refusal of §2.7
-    (OQ-2): `Err("'{name}' already exists in {dest_dir}")` when `dest_dir/name` is
-    taken and is not the source in its own folder, checked before any write, and in
-    `move_entry` before `fs::rename`. `copy_entry` keeps Phase 1's message when the
-    taken entry is the source itself.
+  - `copy_entry` and `move_entry` gain §2.6's refusal and the clash refusal of §2.7
+    (OQ-2), `Err("'{name}' already exists in {dest_dir}")`, where `{dest_dir}` is the
+    argument as passed. All of these checks come before any write, in this order:
+    - `copy_entry`: Phase 1's same-entry refusal stays first, so a name taken by the
+      source itself, including a hard link of it on Unix, still gives
+      `Cannot copy '{name}' onto itself` (Phase 1 gate 4). Then inside itself, then
+      the clash.
+    - `move_entry`: Phase 1's own-folder no-op stays first. Then inside itself (on the
+      source as named), then the clash, before `fs::rename`, because a rename replaces
+      a file silently (F6). A move onto a link to the source, or onto a hard link of
+      it in another folder, is therefore a clash (§2.9 row 3), and the copy fallback
+      runs only after the name was found free.
+  - **One existing test changes outcome, by design:** Phase 1's gate 5,
+    `copy_move_tests::move_of_a_folder_onto_a_link_to_itself_keeps_it`. `B/F` is now
+    refused as a clash before the rename, so its expected error becomes
+    `'F' already exists in <tmp>/B`. Its other assertions stay as they are: `A/F/a.txt`
+    reads `hello`, `A/F` is a folder, and `B/F` is still a link. The edit is made in
+    the commit that adds the clash refusal. Phase 1's text above stays as the record.
+  - New core tests go in `copy_move_tests`. **Every test that makes a symlink is
+    `#[cfg(unix)]`**, as in Phase 1. Every other test runs on every platform,
+    hard links included (`fs::hard_link` is portable), so the Windows job runs it. No
+    assertion prints an absolute path (Phase 1's rule).
 - **Scope, TUI:**
   - `crates/panex-tui/src/input.rs:paste_clipboard` calls `paste_entry` with
     `OnClash::Refuse` for each entry, builds the status of §2.10, and keeps on the
     clipboard the cut entries that did not move. Every pane is re-read, as today.
   - A `#[cfg(test)]` constructor on `crates/panex-tui/src/app.rs:App` (§2.13).
-- **Scope, CI** (OQ-4, decided by the owner, 2026-12-10): a CI job that runs
-  `panex-core`'s tests on Windows, the first workflow to run any test or check there.
-  Phase 2's review settles its form: the workflow file, its triggers, and whether its
-  run is part of this phase's exit gate. The release after this phase waits until it
-  passes (§2.14). Its first run is also the first run on Windows of the core tests that
-  already exist, and of those Phase 1 adds outside `#[cfg(unix)]`.
+- **Scope, CI** (OQ-4, decided by the owner, 2026-12-10). The form below was settled in
+  review round 1 of Phase 2.
+  - A new file, `.github/workflows/core-windows.yml`, with exactly this content:
+
+    ```yaml
+    name: Core tests (Windows)
+
+    on:
+      push:
+        branches: ['**']
+        paths:
+          - 'crates/panex-core/**'
+          - 'Cargo.toml'
+          - 'Cargo.lock'
+          - '.github/workflows/core-windows.yml'
+      workflow_dispatch:
+
+    permissions:
+      contents: read
+
+    jobs:
+      test:
+        runs-on: windows-latest
+        steps:
+          - uses: actions/checkout@v4
+          - uses: dtolnay/rust-toolchain@stable
+          - run: cargo test -p panex-core --locked
+    ```
+
+  - Why each part of this form:
+    - **`push` on every branch.** A phase's branch runs the job when it is pushed,
+      before any merge, whether or not a pull request is opened.
+    - **`branches: ['**']`.** Without a branch filter, a tag push would start the job
+      too.
+    - **`paths`.** A push that changes only TUI or GUI files does not start it.
+    - **`windows-latest` and `dtolnay/rust-toolchain@stable`.** The release
+      workflows build Windows on the same runner and toolchain.
+    - **`--locked`.** It builds the committed lockfile.
+    - **Core only.** The owner decided on core's tests, and the TUI's tests need a
+      `PATH` with no oko (§2.13).
+  - **It starts nothing else.** Its permissions are read-only, and it pushes nothing
+    and makes no tag. `release.yml` and `release-tui.yml` start only on a `v*` or
+    `tui-v*` tag, or by hand. `deploy-site.yml` starts only on a push to `main` that
+    touches the site's paths.
+  - **The older tests it runs.** It is the first workflow to run any test on Windows.
+    The core tests that already exist and compile there are Phase 1's five that are
+    not `#[cfg(unix)]`: gates 1, 2, 6, 7 and 8 of `copy_move_tests`. The module
+    `tests` is macOS and Linux only, and `config.rs` has no tests.
+  - **Its run is part of this phase's exit gate (gate 12).** The release after this
+    phase waits on it as well (§2.14).
 - **Exit gate:**
-  1. Core, names: every row of §2.4's table, each as a test in a temp folder; a taken
-     `(2)` gives `(3)`; a dangling link named `report (2).txt` makes it taken; on a
-     case-insensitive volume (detected at run time), `REPORT (2).TXT` makes it taken.
+  1. Core, names: every row of §2.4's table, each as a test in a temp folder. A taken
+     `(2)` gives `(3)`. On a case-insensitive volume (detected at run time),
+     `REPORT (2).TXT` makes `report (2).txt` taken. Unix: a dangling link named
+     `report (2).txt` makes it taken.
   2. Core, own folder: copying `x.txt` gives `Renamed(.../x (2).txt)` with equal
      bytes, `x.txt` unchanged; a folder gives `F (2)` with an equal tree, `F`
      unchanged; a cut gives `AlreadyHere` and the folder's listing is unchanged.
   3. Core, inside itself: `copy_entry`, `move_entry` and `paste_entry` of `F` into
-     `F` and into `F/sub` are `Err`, and `F`'s tree is unchanged. A copy of a link to
-     `F` into `F/sub` is `Err`; a cut of that link into `F/sub` is `Placed`.
+     `F` and into `F/sub` are `Err`, and `F`'s tree is unchanged. Unix: a copy of a
+     link to `F` into `F/sub` is `Err`, and a cut of that link into `F/sub` is
+     `Placed`; a copy of a link `P/L → P` into `P` is `Err` and nothing is made.
   4. Core, clash: a file and a folder each, in another folder: `Clash`, both sides
      unchanged (no merge: a file only in the destination folder is still there, a file
-     only in the source is not added). A dangling link at the name: `Clash`, and its
-     target is not created.
+     only in the source is not added). Unix: a dangling link at the name: `Clash`, and
+     its target is not created.
   5. Core, the primitives refuse a clash (OQ-2): `copy_entry` and `move_entry` of a
      file onto a same-named file in another folder, and of a folder onto a same-named
-     folder, are `Err` naming the clash, and both sides are unchanged byte for byte;
-     `copy_entry` onto a dangling link at the name is `Err` and the link's target is
-     not created; `move_entry` onto a hard link of the source in another folder is
-     `Err` and the source is still in its folder. **Fails on today's code**, which
-     overwrites, merges, writes through the link and does nothing successfully.
+     folder, are `Err` naming the clash, and both sides are unchanged byte for byte.
+     `move_entry` onto a hard link of the source in another folder is `Err` naming the
+     clash, and the source is still in its folder. `copy_entry` onto a hard link of
+     the source in another folder is `Err`, and the source keeps its bytes. On Unix
+     the message is Phase 1's; elsewhere it is the clash's, because `same_entry` does
+     not see hard links there (OQ-4). The hard-link cases run on every platform; a
+     test that compares the clash text builds the expected `{dest_dir}` with
+     `Path::join`, so Windows' separators match. Unix:
+     `copy_entry` onto a dangling link at the name is `Err`, and the link's target is
+     not created.
   6. TUI: two panes on the same temp folder; `y`, `p` on `x.txt`: both panes list
-     `x.txt` and `x (2).txt` with equal sizes; status `Pasted as x (2).txt`. **Fails on
-     today's code** (no `x (2).txt`; `x.txt` at 0 bytes).
+     `x.txt` and `x (2).txt` with equal sizes; status `Pasted as x (2).txt`.
   7. TUI: `x`, `p` in the same folder: status `Already here: x.txt`, the clipboard
      still holds the cut. Folder pasted into itself: the status contains
      `Cannot paste 'F' inside itself`, `F` unchanged.
@@ -747,15 +856,84 @@ appears in the other; nothing a paste refuses changes any pane.*
      longer lists it, B does.
   9. TUI: three items pasted into a folder holding one of their names: status
      `Pasted 2 item(s); 1 skipped: name taken`, the taken entry unchanged.
-  10. `cargo check --workspace`; the test command of §2.13; `App::new()` count 22.
-- **Predictions:** gate 3's `copy_entry` case fails on today's code with `F`'s tree
-  grown by nested copies; gate 5 fails on today's code on every case; gate 6 fails on
-  today's code; the rest exercise new API and pass only after. No existing test
-  changes outcome. The §2.12 GUI rows G2 and G4–G7 change with this phase and are not
-  verified by any gate.
+  10. On the last commit: `cargo check --workspace` passes; the test command of §2.13
+      passes; the `App::new()` count of §2.13 is at most 22; `spec-lint` reports 0
+      errors, so each rule file of §2.15 row 2 is within its cap.
+  11. **Test first.** Gate 5's cases, except `copy_entry` onto a hard link (Phase 1
+      already refuses it on Unix; it lands with the fix), and the `copy_entry` and
+      `move_entry` cases of gate 3, land as tests in one commit before any new code.
+      They sit in test functions of their own, because the `paste_entry` cases cannot
+      compile yet. On that commit,
+      the test command of §2.13 with `--no-fail-fast` added fails exactly those tests
+      and nothing else, in both crates. Its commit message quotes each failing test's
+      name and assertion message. A second person reproduces it by checking out that
+      commit and running the command.
+  12. **Windows.** After the phase's push, the run of `core-windows.yml` on the
+      pushed head commit concludes `success`. Check it with
+      `gh run list --workflow core-windows.yml --branch <branch> --json databaseId,headSha,conclusion`,
+      and put the run's id in the Measured block. What to do if the run fails depends
+      on what failed:
+      - **A test Phase 2 adds.** Fix the code, or the test's own platform assumption
+        (a path's spelling, say). Do not change what the test asserts about files
+        and errors. Do not make a failing test Unix-only after the fact: which tests
+        are Unix-only is fixed in the scope above. Push again; the gate is the run on
+        the new head.
+      - **An older test** (Phase 1's gates 1, 2, 6, 7 or 8). Phase 2 does not ship.
+        The build does not change that test, or Phase 1's code for it. It stops and
+        gives the owner the run's log: the failure would mean Phase 1's guard does
+        not guard on Windows, and what to do about that is a decision (OQ-4).
+      - **The job itself**, failing before any test runs (toolchain, runner). Fix
+        the workflow file within the form above, and push again.
+  13. `git diff --name-only main...HEAD` lists only files under
+      `crates/panex-core/`, `crates/panex-tui/`, `rules/` and `specs/`, plus
+      `.github/workflows/core-windows.yml` and `CLAUDE.md`. Nothing under
+      `src-tauri/`, `src/` or `site/`, and no other workflow.
+- **Predictions.** Measured on `main` at `4a0fdbc` in review round 1 of Phase 2, with
+  a throwaway program that called core's `copy_entry` and `move_entry` in a temp
+  folder.
+  - **Gate 3's `copy_entry` and `move_entry` cases fail today.** Each nests `F` until
+    `File name too long`, about 470 levels on APFS. The move's rename fails, and its
+    copy fallback nests the same way. It keeps the source, and the nested copies stay.
+  - **Gate 5 fails today on every case but one:**
+    - a file is overwritten, and a folder merged, by copy and by move;
+    - the copy onto a dangling link writes the link's target;
+    - the move onto a hard link returns `Ok` and moves nothing;
+    - the exception: the copy onto a hard link returns Phase 1's error, so on Unix
+      that case already passes, and it is not in gate 11's commit.
+  - **So gate 11's commit fails exactly its tests.**
+  - **Gate 6 fails today,** but not as the spec said before this review. No
+    `x (2).txt` is made, and the status is `Paste errors: Cannot copy 'x.txt' onto
+    itself`. `x.txt` keeps its bytes, because Phase 1 shipped.
+  - **Gates 7 and 9 describe what today's paste gets wrong:**
+    - a same-folder cut reports `Pasted 1 item(s)` and clears the clipboard;
+    - a folder pasted into itself nests;
+    - three items with one name taken report `Pasted 3 item(s)` and overwrite it.
+  - **Gate 8 passes on today's code:** a cut between folders works. It guards against
+    a regression.
+  - **Gates 1, 2 and 4, and gate 3's `paste_entry` cases,** use new API and pass only
+    after.
+  - **Existing tests:** exactly one changes outcome, Phase 1's gate-5 test, by the edit
+    stated in scope.
+  - **On Windows,** Phase 1's gates 1, 2, 6, 7 and 8 pass. This one is not measured:
+    they compare paths by `canonicalize`, which gives both sides in the same form
+    there.
+  - **Rules:** `core-fs.md` gets shorter, because Copy and Move leave it.
+  - **The GUI:** §2.12's rows G2 and G4–G7 change with this phase, and no gate verifies
+    them.
 - **Close-out:** §2.15 row 2: the split into `rules/core-paste.md` and
-  `rules/tui-paste.md` (OQ-8); `docs/file-operations.md` untouched (OQ-7). Shipped date
-  into `phases[1]`. The release of §2.14 follows this phase, with the owner's yes.
+  `rules/tui-paste.md` (OQ-8), the README line, and the `CLAUDE.md` line on the
+  Windows job; `docs/file-operations.md` untouched (OQ-7). Commits, in order:
+  - gate 11's tests;
+  - the core change, with Phase 1's gate-5 test edited;
+  - the TUI change;
+  - the workflow;
+  - the rules and documentation.
+
+  These make one push. Gate 12 is checked on that push. Once it passes, the shipped
+  date goes into `phases[1]`, and what was measured goes in a Measured block under
+  this phase. Both go in one commit that changes only this spec, pushed on its own:
+  the date records a gate that only the push can run. The release of §2.14 follows
+  this phase, with the owner's yes.
 
 ### Phase 3 — the clash question: keep both, replace into the trash, or skip
 
