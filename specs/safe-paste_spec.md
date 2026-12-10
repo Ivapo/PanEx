@@ -531,8 +531,8 @@ release step, and every step below still needs the owner's yes when it comes.
   `paste_entry_with`), so its core is a 0.5.x patch, and the TUI then names that 0.5.x
   as its minimum, since 0.5.0 lacks what it calls. That is a second release, and a
   separate yes.
-  *Review round 1 of Phase 3, 2026-12-10, proposed for the owner to confirm:* like the
-  release after Phase 2, it waits until the Windows run of Phase 3's gate 11 passes.
+  *Review round 1 of Phase 3, 2026-12-10, decided by the owner:* like the release
+  after Phase 2, it waits until the Windows run of Phase 3's gate 11 passes.
 - `release.yml` (a `v*` tag) publishes core and then the TUI, and also builds the
   GUI; its core step fails if that core version is already published, which stops
   the TUI step. `release-tui.yml` publishes nothing.
@@ -557,7 +557,7 @@ release step, and every step below still needs the owner's yes when it comes.
 |---|---|---|
 | 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
 | 2 | split `core-fs.md` (80/80 after Phase 1). Its Copy and Move sections leave for a new `core-paste.md` (sources `crates/panex-core/src/lib.rs`, `max_lines: 100`), which holds copy, move and `paste_entry`, the names of §2.4, and the rules for the same entry, own folder, inside itself and a clash, with every error string. `core-fs.md` keeps Listing, Rename, Delete and Create, and its `covers` drops copy, move, overwrite and volumes. Split `tui-file-actions.md` (70/70): its Clipboard and Paste sections leave for a new `tui-paste.md` (sources `crates/panex-tui/src/input.rs`, `max_lines: 80`), which holds the clipboard, paste, §2.10's status and the clipboard after a cut. `tui-file-actions.md` keeps the rest, including its table of panes re-read. The two new caps, 100 and 80, were decided by the owner, 2026-12-10 | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: one line, beside the release workflows, naming `core-windows.yml`, what starts it (a push on any branch that touches core or the root manifests) and that it runs core's tests on Windows and starts no release |
-| 3 | `core-paste.md` (87/100): Keep both, Replace, `Replaced`, `paste_entry_with`, `move_to_trash`, `move_to` and every new string. `tui-paste.md` (56/80): the two passes, the dialog's statuses, the clipboard after each choice. `tui-keys.md` (90/100): the dialog's keys. `tui-render.md` (85/90): the dialog and its status-bar hint. `tui-loop-and-state.md` (65/80): `App`'s trash function and the new mode. If `tui-keys.md` or `tui-render.md` would pass its cap, that part goes in `tui-paste.md` (below); if `core-paste.md` or `tui-paste.md` would, OQ-9 | `crates/panex-tui/README.md`: the safe-paste line names the three choices. The help overlay is not changed (§2.16) |
+| 3 | `core-paste.md` (87/100): Keep both, Replace, `Replaced`, `paste_entry_with`, `move_to_trash`, `move_to` and every new string. `tui-paste.md` (56/80): the two passes, the dialog's statuses, the clipboard after each choice. `tui-keys.md` (90/100): the dialog's keys. `tui-render.md` (85/90): the dialog and its status-bar hint. `tui-loop-and-state.md` (65/80): `App`'s trash function and the new mode. If `tui-keys.md` or `tui-render.md` would pass its cap, that part goes in `tui-paste.md` (below). If `core-paste.md` would, Keep both, Replace and the trash go in a new `core-replace.md`, `max_lines: 60` (OQ-9, decided by the owner); if `tui-paste.md` would, the build stops and asks | `crates/panex-tui/README.md`: the safe-paste line names the three choices. The help overlay is not changed (§2.16) |
 
 *Row 3 revised in review round 1 of Phase 3, 2026-12-10.* It had left out `core-paste.md`
 and `tui-loop-and-state.md`, both of which Phase 3 changes. It also named the help
@@ -613,7 +613,8 @@ cut is allowed, because step 1 moves the source out before step 2.
    untouched. A part-made `N` is not rolled back (§1.1).
 2. `trash(old)`. On failure:
    `Err("Could not move '{name}' to the trash; the pasted copy is '{N}': {e}")`.
-   `{N}` is a file name; `{e}` is the trash function's error.
+   `{N}` is a file name; `{e}` is the trash function's error. The `: {e}` that
+   §2.7's wording lacked was decided by the owner, 2026-12-10.
 3. If the name is still taken, the result is
    `Err("'{name}' is still taken after moving it to the trash; the pasted copy is '{N}'")`.
    That happens when a trash reported success, or another program wrote there. Without
@@ -767,17 +768,20 @@ because no test reaches the real trash:
   raise their caps? *(design call: owner.)* Blocks Phase 2's close-out.~~
   **RESOLVED 2026-12-10, decided by the owner: split.** New rules `tui-paste` and
   `core-paste`; no cap is raised. Landed in §2.15 and Phase 2's close-out.
-- **OQ-9** — Phase 3's close-out may push `core-paste.md` (87/100, predicted about 99)
-  or `tui-paste.md` (56/80, predicted about 72) past its cap. OQ-8 says split, never
+- **OQ-9** — ~~Phase 3's close-out may push `core-paste.md` (87/100, predicted about
+  99) or `tui-paste.md` (56/80, predicted about 72) past its cap. OQ-8 says split, never
   raise, but a new rule file's cap is the owner's to set. If one would pass its cap,
-  what splits off, and under what cap? *(design call: owner.)*
-  - Recommended for `core-paste.md`: Keep both, Replace and the trash leave it for a
-    new `rules/core-replace.md` (sources `crates/panex-core/src/lib.rs`,
-    `max_lines: 60`). `core-paste.md` would keep a one-line pointer to it.
-  - It blocks Phase 3's close-out only if a cap would be passed. In that case the
-    build stops before the rules commit and asks, because gate 10's `spec-lint` cannot
-    pass until then.
-  - Raised in review round 1 of Phase 3, 2026-12-10.
+  what splits off, and under what cap? *(design call: owner.)* Raised in review round 1
+  of Phase 3, 2026-12-10.~~
+  **RESOLVED 2026-12-10, decided by the owner, for `core-paste.md`:**
+  - If Phase 3's close-out would push it past 100 lines, Keep both, Replace and the
+    trash leave it for a new `rules/core-replace.md` (sources
+    `crates/panex-core/src/lib.rs`, `max_lines: 60`), made by `/sync-rules`.
+    `core-paste.md` keeps a one-line pointer to it.
+  - The build makes this split without stopping. No cap is raised.
+  - `tui-paste.md` is predicted to stay within its cap. If it would not, the build
+    stops before the rules commit and asks.
+  - Landed in §2.15 row 3.
 
 ## 4. Implementation phases
 
@@ -1305,7 +1309,9 @@ design they build is §2.16.*
     - `tui-render.md` 85/90 → about 88;
     - `tui-loop-and-state.md` 65/80 → about 67.
 
-    `core-paste.md` is the tightest (OQ-9).
+    `core-paste.md` is the tightest. If it would pass 100 lines, the build splits off
+    `core-replace.md` (OQ-9), and `rules/INDEX.md` is regenerated with
+    `spec-lint --write-index`.
   - **The GUI** sees no change (§2.12).
 - **Close-out:** §2.15 row 3. Commits, in order:
   - core: the API, `move_to`, the tests and `show`'s arm;
