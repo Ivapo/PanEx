@@ -597,3 +597,196 @@ mod tests {
         survives_applescript("hx", "/tmp/a\"b");
     }
 }
+
+/// px-001 Phase 1: a copy is never written onto its own source. Every test
+/// works in its own temp folder, and no assertion prints an absolute path:
+/// errors are compared with the temp folder replaced by `<tmp>`, and files are
+/// compared by content.
+#[cfg(test)]
+mod copy_move_tests {
+    use super::*;
+
+    /// A folder under the system temp dir, removed when the test ends.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("panex-core-{}-{}", tag, std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn path(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+
+        fn s(&self, rel: &str) -> String {
+            self.path(rel).to_string_lossy().to_string()
+        }
+
+        fn mkdir(&self, rel: &str) {
+            fs::create_dir_all(self.path(rel)).unwrap();
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            fs::write(self.path(rel), text).unwrap();
+        }
+
+        fn read(&self, rel: &str) -> String {
+            fs::read_to_string(self.path(rel))
+                .unwrap_or_else(|e| format!("unreadable: {:?}", e.kind()))
+        }
+
+        /// The error of `r`, with the temp folder named `<tmp>`. The canonical
+        /// form goes first: on macOS it holds the plain one (`/private/var`
+        /// against `/var`).
+        fn err<T>(&self, r: &Result<T, String>) -> Option<String> {
+            r.as_ref().err().map(|e| {
+                let mut e = e.clone();
+                if let Ok(canon) = fs::canonicalize(&self.0) {
+                    e = e.replace(canon.to_string_lossy().as_ref(), "<tmp>");
+                }
+                e.replace(self.0.to_string_lossy().as_ref(), "<tmp>")
+            })
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_string())
+    }
+
+    /// Gate 1.
+    #[test]
+    fn copy_refuses_a_file_into_its_own_folder() {
+        let t = TempDir::new("gate1");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        let r = copy_entry(&t.s("d/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("d/x.txt")),
+            (some("Cannot copy 'x.txt' onto itself"), "hello".to_string())
+        );
+    }
+
+    /// Gate 2.
+    #[test]
+    fn copy_refuses_a_folder_into_its_own_parent() {
+        let t = TempDir::new("gate2");
+        t.mkdir("F/sub");
+        t.write("F/a.txt", "hello");
+        t.write("F/sub/b.txt", "world");
+        let r = copy_entry(&t.s("F"), &t.0.to_string_lossy());
+        assert_eq!(
+            (t.err(&r), t.read("F/a.txt"), t.read("F/sub/b.txt")),
+            (
+                some("Cannot copy 'F' onto itself"),
+                "hello".to_string(),
+                "world".to_string()
+            )
+        );
+    }
+
+    /// Gate 3: the folder named through a symlink to it.
+    #[cfg(unix)]
+    #[test]
+    fn copy_refuses_its_own_folder_through_a_symlink() {
+        let t = TempDir::new("gate3");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        std::os::unix::fs::symlink(t.path("d"), t.path("alias")).unwrap();
+        let r = copy_entry(&t.s("d/x.txt"), &t.s("alias"));
+        assert_eq!(
+            (t.err(&r), t.read("d/x.txt")),
+            (some("Cannot copy 'x.txt' onto itself"), "hello".to_string())
+        );
+    }
+
+    /// Gate 4: a hard link of the source in another folder.
+    #[cfg(unix)]
+    #[test]
+    fn copy_refuses_a_hard_link_of_the_source() {
+        let t = TempDir::new("gate4");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        fs::hard_link(t.path("s/x.txt"), t.path("d/x.txt")).unwrap();
+        let r = copy_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("s/x.txt")),
+            (some("Cannot copy 'x.txt' onto itself"), "hello".to_string())
+        );
+    }
+
+    /// Gate 5: `B/F` is a link to `A/F`. The rename fails (F12), and the
+    /// copy fallback must refuse rather than empty `A/F` and then remove it.
+    #[cfg(unix)]
+    #[test]
+    fn move_of_a_folder_onto_a_link_to_itself_keeps_it() {
+        let t = TempDir::new("gate5");
+        t.mkdir("A/F");
+        t.mkdir("B");
+        t.write("A/F/a.txt", "hello");
+        std::os::unix::fs::symlink(t.path("A/F"), t.path("B/F")).unwrap();
+        let r = move_entry(&t.s("A/F"), &t.s("B"));
+        let link = fs::symlink_metadata(t.path("B/F"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        assert_eq!(
+            (t.err(&r), t.read("A/F/a.txt"), t.path("A/F").is_dir(), link),
+            (some("Cannot copy 'F' onto itself"), "hello".to_string(), true, true)
+        );
+    }
+
+    /// Gate 6.
+    #[test]
+    fn move_into_its_own_folder_is_a_no_op() {
+        let t = TempDir::new("gate6");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        let r = move_entry(&t.s("d/x.txt"), &t.s("d"));
+        let name = r
+            .as_ref()
+            .ok()
+            .and_then(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()));
+        assert_eq!(
+            (t.err(&r), name, t.read("d/x.txt")),
+            (None, some("x.txt"), "hello".to_string())
+        );
+    }
+
+    /// Gate 7: an own-folder check that matches too much fails this.
+    #[test]
+    fn move_into_another_folder_moves() {
+        let t = TempDir::new("gate7");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        let r = move_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.path("s/x.txt").exists(), t.read("d/x.txt")),
+            (None, false, "hello".to_string())
+        );
+    }
+
+    /// Gate 8.
+    #[test]
+    fn copy_into_another_folder_copies() {
+        let t = TempDir::new("gate8");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        let r = copy_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("d/x.txt"), t.read("s/x.txt")),
+            (None, "hello".to_string(), "hello".to_string())
+        );
+    }
+}
