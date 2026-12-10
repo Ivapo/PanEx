@@ -1,0 +1,610 @@
+---
+id: px-001
+title: safe-paste
+note: >
+  Paste never destroys what it touches: a copy into its own folder gets a new name, a folder is never pasted inside itself, and a same-named entry elsewhere is not silently replaced or merged.
+status: draft
+last_updated: 2026-12-10
+
+phases:
+  - name: "Phase 1 — core refuses a copy onto the source itself"
+    reviewed: null
+    shipped: null
+    cut: null
+    by: null
+  - name: "Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped"
+    reviewed: null
+    shipped: null
+    cut: null
+    by: null
+  - name: "Phase 3 — the clash question: keep both, replace into the trash, or skip"
+    reviewed: null
+    shipped: null
+    cut: null
+    by: null
+
+extends: null
+supersedes: null
+superseded_by: null
+related: []
+reference: null
+---
+
+# Safe paste
+
+## 1. Goal
+
+Paste in panex (`y` or `x`, then `p`) must never lose data. Today it can, in three
+ways, all read from the code and recorded in `rules/core-fs.md` and
+`rules/tui-file-actions.md`:
+
+- **(a) A copy pasted into the folder it came from empties it.** `report.txt` becomes
+  0 bytes and the status line says `Pasted 1 item(s)`. For a folder, every file inside
+  is emptied, including files reached through symlinks that point outside it.
+- **(b) A folder pasted into itself**, or into a folder inside it, nests copies of
+  itself until a filesystem call fails. What was made stays.
+- **(c) A same-named entry in another folder is replaced**, file over file, and a
+  folder is merged into a same-named folder, without asking. Nothing goes to the
+  trash.
+
+The cause is in `panex-core`: `crates/panex-core/src/lib.rs:copy_entry` and
+`crates/panex-core/src/lib.rs:move_entry` check nothing about the destination, and the
+terminal program's `crates/panex-tui/src/input.rs:paste_clipboard` calls them directly.
+
+**The observable** (CLAUDE.md): in a terminal, panex shows folders side by side in
+panes, and a file copied, moved, renamed or deleted in one pane shows correctly in
+every pane. A paste that empties a file shows *a 0-byte file* in every pane, which is
+correct about the disk and wrong about what the user did. This spec makes the paste
+itself correct; every pane already re-reads after a paste, and that stays (§2.11).
+
+The end state, as a session in two panes both showing `~/notes`:
+
+```
+y on report.txt, p          → both panes list report.txt and "report (2).txt",
+                              same size; status: Pasted as report (2).txt
+x on report.txt, p          → nothing changes; status: Already here: report.txt;
+                              the cut stays on the clipboard
+y on folder drafts, enter drafts, p
+                            → nothing changes; status:
+                              Paste errors: Cannot paste 'drafts' inside itself
+y on report.txt in ~/old, Tab to ~/notes (which has its own report.txt), p
+                            → Phase 2: nothing changes; status:
+                              Skipped report.txt: the name is taken here
+                            → Phase 3 (if OQ-1 settles on B): a dialog asks
+                              Keep both / Replace / Skip
+```
+
+### 1.1 Non-goals
+
+px-001 covers (a), (b) and (c), and nothing else from the paste code. Explicitly out:
+
+- Progress, cancel, or moving copies off the UI thread.
+- The destination being the active pane's folder rather than the focused folder.
+- Stale `selected_paths` after a paste, and the clipboard taking only visible entries.
+- Rename, delete, create, open: their behaviour is unchanged.
+- How copy treats symlinks in general: a link is still copied as its target's content
+  (`crates/panex-core/src/lib.rs:copy_dir_recursive` follows links). §2.9 covers links
+  only where (a), (b) or (c) reach them.
+- **Symlink cycles inside a copied folder** (a link inside `F` pointing at `F` or an
+  ancestor). The recursive copy follows them and nests until a filesystem call fails.
+  This is (b)'s symptom with a different cause; it is OQ-6, not this spec.
+- Rolling back a copy that failed part way. Today nothing is rolled back; that stays.
+  What px-001 guarantees is that a failure never leaves an *existing* entry changed.
+- Races with other programs writing the same folder between the check and the write.
+  §2.7 narrows the window where it is free to; it does not close it.
+- Merging folders. No option in this spec merges (§2.7).
+- Any change under `src-tauri/`, `src/` or `site/`. The GUI is frozen; §2.12 states
+  what changes *for* it through the shared core.
+
+### 1.2 Terms
+
+- **Own folder**: the destination folder is the folder the source is in.
+  `canonicalize(parent(source)) == canonicalize(dest_dir)`. The source itself is not
+  resolved, so a link pasted into its own folder is in its own folder.
+- **Inside itself**: the source is a folder (after following links, as copy does) and
+  `canonicalize(dest_dir)` starts with `canonicalize(source)`, compared per path
+  component (`Path::starts_with`), equality included.
+- **Clash**: the destination is not the own folder, and `dest_dir/name` is taken.
+  *Taken* means `symlink_metadata` succeeds, so a dangling link takes a name, and on a
+  case-insensitive volume `Report.txt` takes `report.txt`.
+- **The same entry**: two paths that reach the same file or folder after following
+  links. On Unix, equal `(dev, ino)` from `fs::metadata`; elsewhere, equal
+  `fs::canonicalize`.
+
+## 2. Design
+
+### 2.1 The facts this rests on
+
+Checked on 2026-12-10 on macOS (APFS, case-insensitive) with a throwaway program in a
+temporary folder, against `std` and not against panex:
+
+| # | Call | Result |
+|---|---|---|
+| F1 | `fs::copy(x, x)` | `Ok(0)`; `x` is now 0 bytes |
+| F2 | `fs::copy(x, alias/x)`, `alias` a symlink to x's folder | `Ok(0)`; `x` is 0 bytes |
+| F3 | `fs::copy(x, d/x)`, `d/x` a hard link to `x` | `Ok(0)`; `x` is 0 bytes |
+| F4 | `fs::copy(x, e/x)`, `e/x` a dangling link to `outside` | `Ok(5)`; `outside` is created. `e/x.exists()` is false, `symlink_metadata` is Ok |
+| F5 | `fs::rename(x, x)` | `Ok`; nothing changes |
+| F6 | `fs::rename(y, f/y)`, `f/y` an existing file | `Ok`; `f/y`'s old content is gone |
+| F7 | `symlink_metadata(dir/X.TXT)` with `x.txt` present | Ok (case-insensitive volume) |
+| F8 | `(dev, ino)` of `x` and `alias/x` | equal |
+| F9 | `fs::create_dir` on an existing folder | `Err(AlreadyExists)` |
+| F10 | `Path::new("/a/bc").starts_with("/a/b")` | false (per component) |
+| F11 | `std::env::temp_dir()` | under `/var`, which canonicalizes to `/private/var` |
+
+F2, F3 and F4 are why "own folder" and "the same entry" are not a string comparison:
+a pane can reach a folder through a symlink (F11 makes every test do so on macOS),
+and a hard link or a link at the destination reaches the source from another folder.
+F4 is also why "taken" uses `symlink_metadata` and not `exists()`, which today's
+`copy_entry` uses for the source.
+
+### 2.2 Where each guard lives (decision, recorded)
+
+**Two layers, one rule each.**
+
+1. **The existing public functions only gain refusals.**
+   `crates/panex-core/src/lib.rs:copy_entry` and
+   `crates/panex-core/src/lib.rs:move_entry` keep their signatures
+   (`(source: &str, dest_dir: &str) -> Result<String, String>`) and their meaning:
+   place the source under its own name in `dest_dir`. They start refusing what can
+   only destroy data: a destination that is the source (Phase 1), a folder inside
+   itself (Phase 2), and, if OQ-2 says so, a clash (Phase 3). They never start doing
+   something new, such as inventing a name.
+2. **The paste policy lives in one new core function**, `paste_entry` (Phase 2), which
+   both front ends could call. It decides own folder, inside itself and clash, and
+   returns what it did, so the caller can say so. The TUI calls it and nothing else.
+
+Why core and not the TUI: (a) and (b) are wrong for every caller; no caller wants a
+truncated source or a nested copy. A guard in the TUI alone would leave the GUI and any
+future caller exposed, and would duplicate path-identity logic that belongs beside the
+file operations. Why not change `copy_entry` to make the new name itself: the GUI's
+same-folder flow (`src/main.ts:handleSameDirPaste`) and its keep-both flow
+(`src/main.ts:handleDrop`) rename the result after calling `copy_entry`; a `copy_entry`
+that invented a name would make those renames act on the source (§2.12). A refusal
+turns a silent loss into an error alert; a new behaviour turns it into a different
+silent surprise.
+
+**No public signature changes.** Additions only: `paste_entry`, `PasteKind`, `OnClash`,
+`Pasted` (Phase 2), and `paste_entry_with` plus new enum variants (Phase 3). `OnClash`
+and `Pasted` are `#[non_exhaustive]` from Phase 2, so Phase 3's variants are not a
+breaking change to a published version. `cargo check --workspace` is a gate of every
+phase.
+
+### 2.3 A destination that is the source: (a) (decision, recorded)
+
+`copy_entry` computes `dest_path = dest_dir/name`. If `dest_path` is taken and is the
+same entry as the source (§1.2), it returns
+`Err("Cannot copy '{name}' onto itself")` before any write. That covers the own folder
+spelled any way (F1, F2) and a hard link or a link to the source sitting in another
+folder (F3, and a link at `dest_path` pointing at the source).
+
+`move_entry` with `dest_path` the same entry as the source returns `Ok(dest_path)`
+without calling `fs::rename` or the copy fallback. Today the same result comes from
+`fs::rename` doing nothing (F5); making it explicit removes the path where a failing
+rename falls through to `copy_entry` onto the source and then deletes it.
+
+This is the whole of Phase 1, and it is the smallest change after which (a) cannot
+lose data: the TUI still calls `copy_entry`, gets the error, and shows
+`Paste errors: Cannot copy 'report.txt' onto itself`.
+
+### 2.4 A copy into its own folder: the new name (decision, recorded)
+
+Decided by the owner: a copy pasted into its own folder makes a copy under a new name
+and never touches the source. The name:
+
+| Source | First free name | Then |
+|---|---|---|
+| `notes` (file, no extension) | `notes (2)` | `notes (3)`, … |
+| `report.txt` | `report (2).txt` | `report (3).txt`, … |
+| `archive.tar.gz` | `archive.tar (2).gz` | the last extension only |
+| `.zshrc` (dotfile) | `.zshrc (2)` | the leading dot is not an extension |
+| `.config.json` | `.config (2).json` | |
+| `drafts` (folder) | `drafts (2)` | |
+| `v1.2` (folder) | `v1.2 (2)` | a folder's name is never split |
+| `report (2).txt` | `report (2) (2).txt` | an existing ` (N)` is not parsed |
+
+- The split is `Path::file_stem` and `Path::extension`, which work on `OsStr` and
+  already treat a leading dot as part of the stem. It applies when what will be
+  created is a file; a source that is a folder, after following links, is never
+  split.
+- `(N)` starts at 2 and counts up while the candidate is taken (§1.2, so case and
+  dangling links count). It gives up at 9999 with
+  `Err("No free name for '{name}' in {dest_dir}")`.
+- **Why `(2)` and not Finder's `copy`:** the GUI already names its keep-both copies
+  this way (`src/main.ts:generateUniqueName`), and one product should not name the
+  same thing two ways. Why not parse an existing `(N)`: it is a guess about what the
+  user meant by a name they chose, and the GUI does not do it either. The GUI splits
+  folders' names too; this spec does not, because a folder has no extension.
+- A link copied into its own folder is copied as its target, as everywhere else in
+  copy (§1.1): `L (2)` is a regular file or folder.
+
+### 2.5 A cut into its own folder (decision, recorded)
+
+Nothing changes on disk. `paste_entry` returns `Pasted::AlreadyHere` without calling
+`fs::rename`. The TUI's status for one item is `Already here: {name}`, and for several
+it counts them (§2.10). **The cut stays on the clipboard**, because nothing moved: the
+user can go to another folder and paste it there. Today a cut always clears the
+clipboard (`crates/panex-tui/src/input.rs:paste_clipboard`); from Phase 2 a cut
+removes from the clipboard only the entries that moved.
+
+### 2.6 A folder inside itself: (b) (decision, recorded)
+
+Before any write, if the source is inside-itself relative to `dest_dir` (§1.2), the
+paste is refused: `Err("Cannot paste '{name}' inside itself")`. The same check is added
+to `copy_entry` and `move_entry` in Phase 2, so the GUI is covered too.
+
+For a move, the check is on the source as named, not followed: moving a link into a
+folder its target contains renames the link, which nests nothing, and is allowed. If
+that rename fails and `move_entry` falls back to a copy, the copy follows the link and
+its own check refuses.
+
+The comparison is per path component (F10), so pasting `notes` into `notes-old` is
+not refused.
+
+### 2.7 A clash in another folder: (c) — the owner's call (OQ-1)
+
+What is taken (§1.2) is never written over in place, and no option merges folders.
+The options, for files and folders alike:
+
+| Option | What paste does on a clash | Cost |
+|---|---|---|
+| **A. Refuse** | Skip the item, say so; the rest paste | No new UI. Replacing a file means deleting it first, by hand |
+| **B. Ask once per paste** (recommended) | One dialog for all clashing items of the paste: **Keep both** (default) / **Replace** (old goes to the trash) / **Skip**; `Esc` skips | A three-way dialog in the TUI; core gains keep-both and replace |
+| C. Always keep both | Paste under `name (2)` without asking | No UI, but a duplicate every time the user meant to update a file |
+| D. Always replace, old to the trash | Replace without asking | No UI; recoverable, but a surprise when the user did not know the name was taken |
+| E. Ask per clashing item | B, one dialog per item | N dialogs for N clashes, or an "apply to all" control on top |
+
+Merge (today's folder behaviour) is offered by none of them: a merge cannot be undone
+as a unit, it mixes two trees, and with "replace" going through the trash there is a
+recoverable way to get the new folder in place.
+
+**Recommendation: B.** A clash's intent varies: sometimes the user is updating a file,
+sometimes the same name is a coincidence. Any silent choice (C, D) is wrong for one of
+the two. Asking once per paste keeps it to one keystroke however many items clash;
+`Keep both` as the default is the choice that loses nothing if pressed by reflex;
+replacing through the trash makes the destructive choice recoverable; and the GUI
+already asks the same three-way question (`src/main.ts:handleDrop`), so the two front
+ends would agree. A is what Phase 2 does in the meantime, so if the owner picks A,
+Phase 3 is cut.
+
+**How B's choices work** (Phase 3, only if OQ-1 is B):
+
+- **Keep both**: paste under the first free name (§2.4) in `dest_dir`.
+- **Replace**: stage, then swap, so no failure leaves neither entry in place:
+  1. paste under the first free name, as Keep both, giving `N`;
+  2. move the existing entry to the trash;
+  3. rename `N` to the original name.
+
+  If 1 fails, the existing entry is untouched. If 2 fails (no trash on that volume, no
+  permission), `N` stays beside it and the error says so:
+  `Could not move '{name}' to the trash; the pasted copy is '{N}'`. If 3 fails, the old
+  entry is in the trash and the new one is at `N`, and the error says that. Replace
+  never falls back to a permanent delete. A folder replacing a folder trashes the whole
+  old folder; a file may replace a folder and the other way round.
+- **Skip**: nothing for that item.
+
+### 2.8 Several items in one paste (decision, recorded)
+
+Items are processed in clipboard order, each independently, as today: one item's
+failure does not stop the others.
+
+- **Phase 2**: own-folder copies get new names, own-folder cuts are already here,
+  inside-itself items are errors, clashing items are skipped, the rest paste. One
+  status line reports all of it (§2.10).
+- **Phase 3 (B)**: a first pass with `OnClash::Refuse` pastes every item that does not
+  clash and collects those that do. If any clash, one dialog asks about all of them
+  (`"report.txt" already exists here` for one, `3 items already exist here` for
+  several), and a second pass applies the one answer to each. The non-clashing items
+  are already in place while the dialog is open, and the panes show them (§2.11). A
+  clash that appears between the passes is reported as an error, not asked about.
+
+Why one answer for all and not a dialog per item (option E's shape): a paste of
+twenty files into a folder that has ten of them is one decision in the user's head.
+Why the first pass does not wait for the answer: the non-clashing items need no
+decision, and asking first would mean checking for clashes before writing, which is
+the race §1.1 already accepts without adding a second one.
+
+### 2.9 Symlinks, as far as (a), (b) and (c) reach them (decision, recorded)
+
+| Case | Today | After px-001 |
+|---|---|---|
+| A link pasted (copy) into its own folder | `fs::copy` onto itself through the link: the target is emptied | `L (2)`, a copy of the target's content (§2.4) |
+| The pane reached the folder through a symlink | own folder not recognised by string | recognised: §1.2 canonicalizes both sides |
+| `dest_dir/name` is a link to the source, or a hard link of it | the source is emptied (F3) | Phase 1: refused as the same entry |
+| `dest_dir/name` is a dangling link | the copy writes the link's target, outside `dest_dir` (F4) | a clash (§1.2): never written through |
+| A link to a folder, pasted (copy) into a folder its target contains | nests | refused: inside itself, links followed (§2.6) |
+| A link to a folder, cut into a folder its target contains | the link moves | unchanged: allowed (§2.6) |
+| A link inside the copied folder pointing at the copied folder or above | nests until failure | unchanged: OQ-6 |
+
+Nothing else about links changes.
+
+### 2.10 Status line and clipboard (decision, recorded)
+
+Built from what `paste_entry` returned for each item.
+
+One item:
+
+| Outcome | Status |
+|---|---|
+| placed under its own name | `Pasted 1 item(s)` (today's text) |
+| placed under a new name | `Pasted as {new name}` |
+| a cut already in its folder | `Already here: {name}` |
+| skipped on a clash (Phase 2, and Skip in Phase 3) | `Skipped {name}: the name is taken here` |
+| an error | `Paste errors: {error}` (today's text) |
+
+Several items: parts joined with `; `, each present only when its count is non-zero:
+`Pasted {n} item(s)` (every item now in `dest_dir`, any name), then ` ({k} under a new
+name)` attached to it, `{m} already here`, `{s} skipped: name taken`,
+`errors: {e1}, {e2}`. Example:
+`Pasted 3 item(s) (1 under a new name); 1 already here; 2 skipped: name taken`.
+Phase 3 adds `{r} replaced` after the pasted part.
+
+After a cut, the entries that moved leave the clipboard and the rest stay; an emptied
+clipboard is `None`. After a copy the clipboard stays, as today.
+
+### 2.11 Which panes show the result (decision, recorded)
+
+Every pane is re-read after a paste, with or without errors, as today
+(`crates/panex-tui/src/input.rs:paste_clipboard` calls
+`crates/panex-tui/src/app.rs:refresh_pane` for every pane). That is what the observable
+needs: the destination folder may be open in several panes, and a cut also changes
+the source's pane. In Phase 3, every pane is re-read after the first pass, so the
+non-clashing items show while the dialog is open, and again after the second.
+
+Not changed: the cursor does not move to a pasted entry, as after create
+(`rules/tui-file-actions.md`). Moving it is a separate feature.
+
+### 2.12 What changes for the GUI
+
+No file under `src-tauri/` or `src/` changes, and no Tauri command changes
+(`src-tauri/src/commands.rs:copy_entry` and `src-tauri/src/commands.rs:move_entry`
+are thin wrappers). What changes is what the shared core does under them. Every change
+below turns a silent loss into an error alert; none makes the GUI lose more.
+
+| GUI flow | Today | After |
+|---|---|---|
+| A copy dropped in its own folder, if the GUI lets a drop land where it came from: `src/main.ts:handleDrop` "keep both" calls `copyEntry` into the same folder, then renames | the source is emptied, then renamed | Phase 1: `copyEntry` fails, alert, source intact |
+| `handleDrop` "replace" | the GUI trashes the existing entry, then copies | unchanged |
+| `handleDrop` "keep both" on a clash in another folder | `copyEntry` overwrites (or `moveEntry` replaces) the existing entry, then the GUI renames it: the old content is gone | Phase 3 with OQ-2 yes: alert, nothing changed |
+| A clash `handleDrop` cannot see (it checks the pane's filtered list, so a hidden or searched-out name) | overwritten silently | Phase 3 with OQ-2 yes: alert |
+| `src/main.ts:handleSameDirPaste` stages a copy in the parent folder | a same-named entry in the parent is overwritten | Phase 3 with OQ-2 yes: alert |
+| `src/main.ts:handleDropOnFolder` | already refuses self and descendant drops; a clash inside the target is overwritten | Phase 3 with OQ-2 yes: alert |
+| A folder pasted (`src/main.ts:handlePaste`) into itself or below | nests | Phase 2: alert |
+| A cut pasted into its own folder | `moveEntry` succeeds doing nothing | unchanged |
+
+These are predictions from reading `src/main.ts`, not verified by any gate: the GUI has
+no tests for them and is frozen. Whether to check any of them by hand is the owner's
+call.
+
+### 2.13 Tests: isolation (decision, recorded)
+
+- **Files**: every test works in its own folder under `std::env::temp_dir()`, named
+  with a tag and the process id and removed on drop, like the `TempDir` in
+  `crates/panex-tui/src/input.rs:click_tests`. Expected paths are compared after
+  `canonicalize`, because of F11.
+- **The trash**: no test reaches `delete_entry(_, false)`. Phase 3's replace takes the
+  trash as a parameter (`paste_entry_with`), and its tests pass a stand-in that renames
+  into a `trash/` folder inside the test's temp folder. The TUI holds the trash
+  function on `App`, real in normal use and the stand-in in tests.
+- **The config**: no new test calls `App::new()`, which reads `~/.panex/config.toml`
+  and the start directory. Phase 2 adds a `#[cfg(test)]` constructor on
+  `crates/panex-tui/src/app.rs:App` that takes a start folder, uses
+  `PanexConfig::default()`, and sets `oko_available: false` without probing. Gate:
+  the count of `App::new()` in `crates/panex-tui/src/` stays at 22 (1 in `main.rs`,
+  21 in tests, on 2026-12-10).
+- **oko**: tests run with a `PATH` that has no `oko`. oko can be installed beside the
+  rustup proxies, so dropping that directory drops `cargo` too; use the toolchain's own
+  directory instead:
+
+  ```bash
+  TC="$(dirname "$(rustup which cargo)")"
+  env PATH="$TC:/usr/bin:/bin" sh -c '! command -v oko && cargo test -p panex-core -p panex-tui'
+  ```
+
+### 2.14 Release: what shipping the fix needs
+
+Not done by this spec or its phases: every step below needs the owner's yes.
+
+- `panex-tui` names `panex-core = { version = "0.4.3", path = "../panex-core" }`. The
+  workspace and both release workflows build from the path, so **a `tui-v*` tag ships
+  the fix in the GitHub release binaries** without publishing core.
+- **crates.io**: `cargo install panex-tui` builds against a published core.
+  - After Phase 1 alone, a core patch release (0.4.4) reaches every fresh
+    `cargo install panex-tui` of the current 0.5.1, because `^0.4.3` matches 0.4.4,
+    with no TUI release. Phase 1 is a bug fix with no API change.
+  - Phase 2 adds API the TUI then uses, and changes what `copy_entry` and `move_entry`
+    accept. The recommendation is core **0.5.0**, then a TUI release whose manifest
+    names `version = "0.5.0"` (`^0.4.3` does not match 0.5). Core must be on crates.io
+    before the TUI is published.
+  - `release.yml` (a `v*` tag) publishes core and then the TUI, and also builds the
+    GUI; its core step fails if that core version is already published, which stops
+    the TUI step. `release-tui.yml` publishes nothing.
+- Versions to bump, all needing the owner's yes: `crates/panex-core/Cargo.toml`,
+  `crates/panex-tui/Cargo.toml` (its own version and the core version it names), and,
+  for a `v*` tag, the GUI's `package.json`, `tauri.conf.json` and `src-tauri`
+  manifest. OQ-3.
+
+### 2.15 Reconciliation: rules and documentation each phase changes
+
+| Phase | `rules/` | User-facing docs |
+|---|---|---|
+| 1 | `core-fs.md`: Copy loses the "into the source's own folder" bullet and gains the refusal; Move states the explicit no-op. `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0 | none: an error where there was silent loss needs no instructions |
+| 2 | split `core-fs.md` (78/80) into `core-fs.md` and a new `core-paste.md` (copy, move, `paste_entry`, names, guards); split `tui-file-actions.md` (70/70) into it and a new `tui-paste.md` (clipboard, paste, status, clipboard after a cut) | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `docs/file-operations.md`: the `copy_entry` and `move_entry` rows, if OQ-7 says this file is not GUI-only |
+| 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
+
+**Split, not a raised cap** (recommendation, OQ-8). `tui-file-actions.md` is at 70/70
+before paste grows a status table, a clipboard rule and a dialog; raising the cap
+buys one phase. Paste is one subject with its own sources of truth in both crates, and
+`rules/INDEX.md` is read before changing a subsystem, so a `tui-paste` line there is
+easier to find than a longer `tui-file-actions`. Both new rule files declare
+`sources`, `covers` and `max_lines` and are filled by `/sync-rules`.
+
+## 3. Open questions
+
+- **OQ-1** — For (c), which option of §2.7: A refuse, B ask once (recommended), C
+  always keep both, D always replace into the trash, E ask per item? *(design call:
+  owner.)* Blocks Phase 3 only; Phase 2 implements A as the interim. If A, Phase 3 is
+  cut with `by: px-001`.
+- **OQ-2** — Should `copy_entry` and `move_entry` also refuse a clash, which changes
+  the frozen GUI's behaviour as §2.12 lists (every change an alert where there was a
+  loss)? Recommended yes, in Phase 3. *(design call: owner.)* Blocks Phase 3's scope.
+- **OQ-3** — Version numbers and timing: core 0.4.4 after Phase 1 alone, or one
+  release after Phase 2 or 3 with core 0.5.0 and a TUI bump? *(needs input: owner.)*
+  Blocks no phase; blocks any release.
+- **OQ-4** — On Windows, "the same entry" falls back to `canonicalize`, which does not
+  see hard links. Whether `fs::copy` onto a hard link of itself truncates on Windows was
+  not checked (F1–F11 are macOS). *(deferred by evidence.)* Blocks no phase; the
+  release workflows build a Windows binary, so the risk is recorded here.
+- **OQ-5** — Is `report (2) (2).txt` acceptable for a copy of `report (2).txt`
+  (§2.4)? Decided yes, for agreement with the GUI; listed in case the owner disagrees.
+  *(design call: owner, non-blocking.)*
+- **OQ-6** — Symlink cycles inside a copied folder still nest until a filesystem call
+  fails (§1.1, §2.9). A candidate for a later spec, not a phase of this one.
+  *(deferred by scope.)*
+- **OQ-7** — `docs/file-operations.md` documents core's `copy_entry` and `move_entry`
+  in a table, then the GUI's paste. It is not on CLAUDE.md's frozen list. Is it
+  user-facing documentation Phase 2 updates, or GUI documentation to leave? *(needs
+  input: owner.)* Blocks Phase 2's close-out.
+- **OQ-8** — Split `tui-file-actions.md` and `core-fs.md` (recommended, §2.15), or
+  raise their caps? *(design call: owner.)* Blocks Phase 2's close-out.
+
+## 4. Implementation phases
+
+Strictly sequential: each depends on the one before. Each is one plan-mode pass, one
+push. Predictions are written before any build, and each gate can fail.
+
+### Phase 1 — core refuses a copy onto the source itself
+
+*Produces the observable: yes. After a copy pasted into its own folder, every pane
+shows the file at its real size, where today it shows 0 bytes, and the status line
+says what happened instead of `Pasted 1 item(s)`.*
+
+- **Scope:**
+  - `crates/panex-core/src/lib.rs`: a private helper deciding "the same entry" (§1.2):
+    `(dev, ino)` of `fs::metadata` on Unix, `fs::canonicalize` equality elsewhere.
+  - `crates/panex-core/src/lib.rs:copy_entry`: if `dest_path` is taken and is the same
+    entry as the source, `Err("Cannot copy '{name}' onto itself")` before any write.
+  - `crates/panex-core/src/lib.rs:move_entry`: if `dest_path` is the same entry as the
+    source, `Ok(dest_path)` without `fs::rename` or the copy fallback.
+  - No TUI change: `crates/panex-tui/src/input.rs:paste_clipboard` already reports a
+    core error as `Paste errors: …`.
+  - Tests in a `#[cfg(test)]` module of `crates/panex-core/src/lib.rs` (§2.13).
+- **Exit gate:**
+  1. `copy_into_own_folder_keeps_the_file`: `x.txt` holding `hello` in a temp folder;
+     `copy_entry(x, folder)` is `Err` and `x.txt` still reads `hello`. **Written and
+     run first, on unchanged code, where it must fail**; the failure is quoted in the
+     test commit's message.
+  2. The same for a folder holding `a.txt` and `sub/b.txt`: `Err`, both files keep
+     their bytes.
+  3. Unix: the folder named through a symlink to it: `Err`, intact.
+  4. Unix: `d/x.txt` a hard link of `x.txt`; `copy_entry(x, d)`: `Err`, intact.
+  5. `move_entry(x, own folder)`: `Ok`, `x.txt` present with its bytes.
+  6. `copy_entry(x, other empty folder)`: `Ok`, the copy reads `hello`.
+  7. `cargo check --workspace` passes, and the test command of §2.13 passes.
+  8. `App::new()` count in `crates/panex-tui/src/` is still 22.
+- **Predictions:** gates 1–4 fail on today's code with `copy_entry` returning `Ok`
+  and the source at 0 bytes (gate 2: both files). They pass after. Gates 5 and 6 pass
+  before and after. No existing test changes outcome. `rules/core-fs.md` gets shorter.
+- **Close-out:** §2.15 row 1. Commits: the failing tests, then the fix, then the
+  rules; one push. Shipped date into `phases[0]`.
+
+### Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped
+
+*Produces the observable: yes. A copy pasted into its own folder shows in every pane
+as `name (2)` beside the original; a cut moved between panes leaves one pane and
+appears in the other; nothing a paste refuses changes any pane.*
+
+- **Scope, core** (`crates/panex-core/src/lib.rs`):
+  - `pub enum PasteKind { Copy, Cut }`; `#[non_exhaustive] pub enum OnClash { Refuse }`;
+    `#[non_exhaustive] pub enum Pasted { Placed(String), Renamed(String), AlreadyHere,
+    Clash(String) }` (the `String` is the new path, or the taken one for `Clash`).
+  - `pub fn paste_entry(source: &str, dest_dir: &str, kind: PasteKind, on_clash:
+    OnClash) -> Result<Pasted, String>`. Checks, in order: the source exists (as
+    today, `exists()`); `dest_dir` is a folder; the name; own folder (copy →
+    `Renamed` under §2.4's name, cut → `AlreadyHere`); inside itself (§2.6, `Err`);
+    clash (§1.2, `Refuse` → `Clash`); else place under its own name (`Placed`).
+  - A private free-name function implementing §2.4.
+  - A new folder's top level is made with `fs::create_dir`, not `create_dir_all`, so
+    a folder that appeared since the check fails rather than merges (F9).
+  - `copy_entry` and `move_entry` gain §2.6's refusal.
+- **Scope, TUI:**
+  - `crates/panex-tui/src/input.rs:paste_clipboard` calls `paste_entry` with
+    `OnClash::Refuse` for each entry, builds the status of §2.10, and keeps on the
+    clipboard the cut entries that did not move. Every pane is re-read, as today.
+  - A `#[cfg(test)]` constructor on `crates/panex-tui/src/app.rs:App` (§2.13).
+- **Exit gate:**
+  1. Core, names: every row of §2.4's table, each as a test in a temp folder; a taken
+     `(2)` gives `(3)`; a dangling link named `report (2).txt` makes it taken; on a
+     case-insensitive volume (detected at run time), `REPORT (2).TXT` makes it taken.
+  2. Core, own folder: copying `x.txt` gives `Renamed(.../x (2).txt)` with equal
+     bytes, `x.txt` unchanged; a folder gives `F (2)` with an equal tree, `F`
+     unchanged; a cut gives `AlreadyHere` and the folder's listing is unchanged.
+  3. Core, inside itself: `copy_entry`, `move_entry` and `paste_entry` of `F` into
+     `F` and into `F/sub` are `Err`, and `F`'s tree is unchanged. A copy of a link to
+     `F` into `F/sub` is `Err`; a cut of that link into `F/sub` is `Placed`.
+  4. Core, clash: a file and a folder each, in another folder: `Clash`, both sides
+     unchanged (no merge: a file only in the destination folder is still there, a file
+     only in the source is not added). A dangling link at the name: `Clash`, and its
+     target is not created.
+  5. TUI: two panes on the same temp folder; `y`, `p` on `x.txt`: both panes list
+     `x.txt` and `x (2).txt` with equal sizes; status `Pasted as x (2).txt`. **Fails on
+     today's code** (no `x (2).txt`; `x.txt` at 0 bytes).
+  6. TUI: `x`, `p` in the same folder: status `Already here: x.txt`, the clipboard
+     still holds the cut. Folder pasted into itself: the status contains
+     `Cannot paste 'F' inside itself`, `F` unchanged.
+  7. TUI: pane A on folder P, pane B on folder Q; cut `a.txt` in A, paste in B: A no
+     longer lists it, B does.
+  8. TUI: three items pasted into a folder holding one of their names: status
+     `Pasted 2 item(s); 1 skipped: name taken`, the taken entry unchanged.
+  9. `cargo check --workspace`; the test command of §2.13; `App::new()` count 22.
+- **Predictions:** gate 3's `copy_entry` case fails on today's code with `F`'s tree
+  grown by nested copies; gate 5 fails on today's code; the rest exercise new API and
+  pass only after. No existing test changes outcome.
+- **Close-out:** §2.15 row 2, after OQ-7 and OQ-8 are answered. Shipped date into
+  `phases[1]`.
+
+### Phase 3 — the clash question: keep both, replace into the trash, or skip
+
+*Contingent on OQ-1 = B. If A, cut with `by: px-001`; if C, D or E, rewritten before
+review. Produces the observable: yes. After a clashing paste, every pane shows the
+chosen result: both entries, the new one in place of the old, or nothing changed.*
+
+- **Scope, core:**
+  - `OnClash` gains `KeepBoth` and `Replace`; `Pasted` gains `Replaced(String)`.
+  - `pub fn paste_entry_with(…, trash: &dyn Fn(&Path) -> Result<(), String>)`;
+    `paste_entry` passes `delete_entry(path, false)`. Replace as §2.7, stage then swap.
+  - If OQ-2 is yes: `copy_entry` and `move_entry` refuse a clash with
+    `Err("'{name}' already exists in {dest_dir}")`.
+- **Scope, TUI:**
+  - A new `AppMode` variant for the dialog (`crates/panex-tui/src/app.rs:AppMode`),
+    holding the destination, the clashing entries, the paste kind, the first pass's
+    tally, and the selected button. Buttons Keep both (default) / Replace / Skip;
+    `←`/`→`/`h`/`l` move, `Enter` picks, `k`/`r`/`s` pick directly, `Esc` is Skip.
+  - Drawn like the delete confirmation (`crates/panex-tui/src/ui.rs`), with its own
+    key hint in the status bar.
+  - `paste_clipboard` runs the two passes of §2.8. `App` holds the trash function
+    (§2.13).
+- **Exit gate:**
+  1. Core, with the stand-in trash: Keep both for a file and a folder gives
+     `Renamed(... (2) ...)`, old entry unchanged. Replace for a file, a folder, a file
+     over a folder and a folder over a file gives `Replaced`, the old entry is in the
+     stand-in `trash/`, and no file of the old folder remains at the destination.
+  2. Core: a stand-in trash that fails: the old entry is unchanged, the staged copy is
+     at `name (2)`, and the error names it.
+  3. TUI: a paste of three items, two clashing: one dialog, reading
+     `2 items already exist here`; the non-clashing item is already listed while it is
+     open; `k` gives two `(2)` entries; `r` gives the new content under the old names
+     and two entries in the stand-in trash; `Esc` changes nothing further.
+  4. No test calls `delete_entry` with `false`, checked by search over the test
+     modules.
+  5. If OQ-2 is yes: `copy_entry` and `move_entry` onto a clash are `Err`, both sides
+     unchanged.
+  6. `cargo check --workspace`; the test command of §2.13; `App::new()` count 22.
+- **Predictions:** all new; none passes before the phase. Existing tests unchanged.
+  The §2.12 GUI rows marked "Phase 3" are not verified by any gate.
+- **Close-out:** §2.15 row 3. Shipped date into `phases[2]`.
+
+<!--
+The review record is a sibling file, not a section: it lives at
+specs/reviews/px-001.md, append-only, one heading per round. See §7.
+-->
