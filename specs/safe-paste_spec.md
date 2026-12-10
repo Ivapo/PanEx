@@ -18,7 +18,7 @@ phases:
     cut: null
     by: null
   - name: "Phase 3 — the clash question: keep both, replace into the trash, or skip"
-    reviewed: null
+    reviewed: 2026-12-10
     shipped: null
     cut: null
     by: null
@@ -134,9 +134,13 @@ temporary folder, against `std` and not against panex:
 | F11 | `std::env::temp_dir()` | under `/var`, which canonicalizes to `/private/var` |
 | F12 | `rename(A/F, B/F)`, `A/F` a folder, `B/F` a symlink to `A/F` | `Err(ENOTDIR)`; nothing changes |
 | F13 | `rename(A/x, B/x)`, `B/x` a hard link of `A/x` | `Ok`; both names remain |
+| F14 | `rename(N, name)`, `N` a folder, `name` an empty folder | `Ok`; the empty folder is gone, replaced |
+| F15 | `rename(N, name)`: a folder onto a folder that is not empty; a file onto a folder; a folder onto a file | `ENOTEMPTY`, `EISDIR`, `ENOTDIR`; nothing changes |
 
 F12 and F13 were added in review round 1, on the same day and volume, by calling
-`rename(2)` directly, which is what `std::fs::rename` calls on Unix.
+`rename(2)` directly, which is what `std::fs::rename` calls on Unix. F14 and F15 were
+added in review round 1 of Phase 3, on the same day and volume, through Python's
+`os.rename`, which calls `rename(2)`.
 
 F2, F3 and F4 are why "own folder" and "the same entry" are not a string comparison:
 a pane can reach a folder through a symlink (F11 makes every test do so on macOS),
@@ -336,6 +340,11 @@ ends would agree. A is what Phase 2 does in the meantime.
   old folder; a file may replace a folder and the other way round.
 - **Skip**: nothing for that item.
 
+*Review round 1 of Phase 3, 2026-12-10:* how these are built is §2.16. It adds a cut's
+placing under a new name, a check before step 3, the exact error strings (step 2's
+gains the trash's own error), and a refusal of Replace for a copy whose source is
+inside the old entry.
+
 ### 2.8 Several items in one paste (decision, recorded)
 
 Items are processed in clipboard order, each independently, as today: one item's
@@ -350,6 +359,11 @@ failure does not stop the others.
   several), and a second pass applies the one answer to each. The non-clashing items
   are already in place while the dialog is open, and the panes show them (§2.11). A
   clash that appears between the passes is reported as an error, not asked about.
+
+  *Review round 1 of Phase 3, 2026-12-10:* that last sentence has no case. Only the
+  items that clashed in the first pass reach the second, and the rest were placed
+  already. The second pass runs from the dialog's key handler, not from
+  `paste_clipboard`. §2.16 has the details.
 
 Why one answer for all and not a dialog per item (option E's shape): a paste of
 twenty files into a folder that has ten of them is one decision in the user's head.
@@ -393,6 +407,10 @@ no item already here and a cut none under a new name, so examples are
 `Pasted 3 item(s) (1 under a new name); 2 skipped: name taken` for a copy and
 `Pasted 2 item(s); 1 already here; errors: Cannot paste 'F' inside itself` for a cut.
 Phase 3 adds `{r} replaced` after the pasted part.
+
+*Review round 1 of Phase 3, 2026-12-10:* §2.16 gives Phase 3's texts and the
+clipboard after each choice. From Phase 3, Keep both places a cut under a new name, so
+"a cut none under a new name" holds for Phase 2 only.
 
 An error is core's string, verbatim. A cut that crosses volumes falls back to a copy
 (`crates/panex-core/src/lib.rs:move_entry`), so if that copy fails, it reports in
@@ -458,6 +476,10 @@ call.
   trash as a parameter (`paste_entry_with`), and its tests pass a stand-in that renames
   into a `trash/` folder inside the test's temp folder. The TUI holds the trash
   function on `App`, real in normal use and the stand-in in tests.
+  *Review round 1 of Phase 3, 2026-12-10:* `App::for_test` installs a trash that
+  returns `Err("No trash in tests")`, so a TUI test reaches no trash unless it sets the
+  stand-in on `App` itself. Core tests reach Keep both and Replace only through
+  `paste_entry_with`. Where the stand-in puts things is in §2.16.
 - **The config**: no new test calls `App::new()`, which reads `~/.panex/config.toml`
   and the start directory. Phase 2 adds a `#[cfg(test)]` constructor on
   `crates/panex-tui/src/app.rs:App` that takes a start folder, uses
@@ -509,6 +531,8 @@ release step, and every step below still needs the owner's yes when it comes.
   `paste_entry_with`), so its core is a 0.5.x patch, and the TUI then names that 0.5.x
   as its minimum, since 0.5.0 lacks what it calls. That is a second release, and a
   separate yes.
+  *Review round 1 of Phase 3, 2026-12-10, proposed for the owner to confirm:* like the
+  release after Phase 2, it waits until the Windows run of Phase 3's gate 11 passes.
 - `release.yml` (a `v*` tag) publishes core and then the TUI, and also builds the
   GUI; its core step fails if that core version is already published, which stops
   the TUI step. `release-tui.yml` publishes nothing.
@@ -533,7 +557,13 @@ release step, and every step below still needs the owner's yes when it comes.
 |---|---|---|
 | 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
 | 2 | split `core-fs.md` (80/80 after Phase 1). Its Copy and Move sections leave for a new `core-paste.md` (sources `crates/panex-core/src/lib.rs`, `max_lines: 100`), which holds copy, move and `paste_entry`, the names of §2.4, and the rules for the same entry, own folder, inside itself and a clash, with every error string. `core-fs.md` keeps Listing, Rename, Delete and Create, and its `covers` drops copy, move, overwrite and volumes. Split `tui-file-actions.md` (70/70): its Clipboard and Paste sections leave for a new `tui-paste.md` (sources `crates/panex-tui/src/input.rs`, `max_lines: 80`), which holds the clipboard, paste, §2.10's status and the clipboard after a cut. `tui-file-actions.md` keeps the rest, including its table of panes re-read. The two new caps, 100 and 80, were decided by the owner, 2026-12-10 | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: one line, beside the release workflows, naming `core-windows.yml`, what starts it (a push on any branch that touches core or the root manifests) and that it runs core's tests on Windows and starts no release |
-| 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
+| 3 | `core-paste.md` (87/100): Keep both, Replace, `Replaced`, `paste_entry_with`, `move_to_trash`, `move_to` and every new string. `tui-paste.md` (56/80): the two passes, the dialog's statuses, the clipboard after each choice. `tui-keys.md` (90/100): the dialog's keys. `tui-render.md` (85/90): the dialog and its status-bar hint. `tui-loop-and-state.md` (65/80): `App`'s trash function and the new mode. If `tui-keys.md` or `tui-render.md` would pass its cap, that part goes in `tui-paste.md` (below); if `core-paste.md` or `tui-paste.md` would, OQ-9 | `crates/panex-tui/README.md`: the safe-paste line names the three choices. The help overlay is not changed (§2.16) |
+
+*Row 3 revised in review round 1 of Phase 3, 2026-12-10.* It had left out `core-paste.md`
+and `tui-loop-and-state.md`, both of which Phase 3 changes. It also named the help
+overlay, which lists no dialog's keys, Confirm's included; the dialog's key hint is its
+status-bar hint. The counts are body lines against caps, measured by `spec-lint` on
+`0505a14`.
 
 **`docs/file-operations.md` is left alone by every phase** (OQ-7, decided by the
 owner, 2026-12-10). Its table of `copy_entry` and `move_entry` will no longer say what
@@ -550,6 +580,119 @@ a subsystem, so a `tui-paste` line there is easier to find than a longer
 and are filled by `/sync-rules`. If Phase 3's dialog would push `tui-keys.md` or
 `tui-render.md` past its cap, the dialog's keys and drawing go in `tui-paste.md`
 instead, rather than a cap being raised.
+
+### 2.16 Phase 3 in detail (decision, recorded: review round 1 of Phase 3, 2026-12-10)
+
+§2.7, §2.8 and §2.10 say what B is. This section says how Phase 3 builds it, and where
+the two differ, this is the later word.
+
+**Core: what `on_clash` does.** `paste_entry_with` makes `paste_entry`'s checks, in the
+same order (`lib.rs:paste_entry`). Only a name taken in another folder reaches
+`on_clash`:
+
+| `on_clash` | What it does | Returns |
+|---|---|---|
+| `Refuse` | nothing (Phase 2) | `Clash(taken path)` |
+| `KeepBoth` | places the source at `N`, the first free name of §2.4 in `dest_dir` | `Renamed(N)` |
+| `Replace` | the steps below | `Replaced(dest_dir/name)` |
+
+How the source is placed at `N`:
+- A copy uses `lib.rs:copy_to`.
+- A cut uses a new private `move_to(src, N)`: `fs::rename`. On any error it takes
+  `move_entry`'s fallback: it refuses a folder inside itself with links followed (as
+  `copy_entry` does there), then `copy_to`, then removes the source
+  (`Copied but failed to remove source: {e}`).
+
+**Replace.** For a copy, a check comes before any write. If the old entry, taken as
+named, is a folder that holds the source (`inside_itself(old, parent(source), false)`),
+the result is `Err("Cannot replace '{name}': the source is inside it")`. Trashing the
+old entry would trash the source with it, and a copy promises that the source stays. A
+cut is allowed, because step 1 moves the source out before step 2.
+
+1. Place at `N`, as Keep both. A failure returns that error, and the old entry is
+   untouched. A part-made `N` is not rolled back (§1.1).
+2. `trash(old)`. On failure:
+   `Err("Could not move '{name}' to the trash; the pasted copy is '{N}': {e}")`.
+   `{N}` is a file name; `{e}` is the trash function's error.
+3. If the name is still taken, the result is
+   `Err("'{name}' is still taken after moving it to the trash; the pasted copy is '{N}'")`.
+   That happens when a trash reported success, or another program wrote there. Without
+   this check, the rename would silently replace a file (F6) or an empty folder (F14).
+   Otherwise `fs::rename(N, dest_dir/name)`; on failure:
+   `Err("Moved '{name}' to the trash, but could not rename '{N}' to it: {e}")`.
+
+`{name}` is the source's name. On a case-insensitive volume, `report.txt` replacing
+`Report.txt` leaves `report.txt`.
+
+**The trash.** `pub fn move_to_trash(path: &Path) -> Result<(), String>` is what
+`paste_entry` passes, and what `App::new` holds. It takes `path.to_str()` and calls
+`lib.rs:delete_entry(s, false)`. A path that is not UTF-8 gives
+`Err("Cannot move '{name}' to the trash: its path is not UTF-8")` and moves nothing.
+`paste_entry_with` never passes one: what it trashes is `dest_dir` joined with the
+source's file name, and both come from `&str`.
+
+Two limits of the real trash are accepted. Neither loses data, and neither is gated,
+because no test reaches the real trash:
+- `delete_entry` checks `exists()`, which follows links. Replace over a dangling link
+  therefore stops at step 2 with `Path does not exist: …`, and `N` stays. So does a cut
+  onto a link to its own source, whose link dangles once step 1 has moved the source.
+- A link that resolves is trashed as the link, not its target: the `trash` crate
+  (5.2.5) canonicalizes the parent folder only (`canonicalize_paths`).
+
+**TUI.**
+- **Pass 1**, in `paste_clipboard`: as in Phase 2 (`paste_entry`, `OnClash::Refuse`).
+  With no clash it ends as Phase 2 does. With any clash, every pane is re-read, no
+  status is set, and the dialog opens.
+- **The dialog.** Title `Name taken`. The message is `"{name}" already exists here`
+  for one clash, or `{k} items already exist here` for several. Three buttons:
+  `Keep both` (selected when it opens), `Replace`, `Skip`. It is drawn like the
+  Confirm dialog, 50% × 7, with the selected button highlighted. Its status-bar hint is
+  `←→:select  Enter:pick  k/r/s  Esc:skip`.
+- **Keys.**
+  - `←` `h` and `→` `l` move the selection one button, stopping at the ends.
+  - `Enter` picks the selected button. `k`, `r` and `s` pick Keep both, Replace and
+    Skip. `Esc` picks Skip.
+  - Any other key does nothing. The mouse does nothing either, as in every dialog
+    (`input.rs:handle_mouse_event` acts in Normal mode only).
+  - The help overlay does not list these keys. It lists no dialog's keys, Confirm's
+    included.
+- **Pass 2**, from the dialog's key handler.
+  - Skip calls nothing, and counts each clashing item as skipped.
+  - Keep both and Replace call `paste_entry_with` for each clashing item, in clipboard
+    order, with the trash function `App` holds. A name freed since pass 1 comes back
+    `Placed`.
+  - Then: the status, the clipboard, every pane re-read, and Normal mode.
+- **Status.** One tally covers both passes, and `paste_status` reports it over the
+  paste's item count. New texts:
+  - one item replaced: `Replaced {name}`;
+  - several items: `{r} replaced`, right after the pasted part. `n` does not count
+    replaced items: three items with two replaced read `Pasted 1 item(s); 2 replaced`,
+    and two items both replaced read `2 replaced`.
+  - Keep both is counted as `Renamed`: `Pasted as {new name}` for one item,
+    ` ({k} under a new name)` for several.
+- **The clipboard after a cut.** An entry leaves it if it moved (`Placed`, `Renamed`,
+  `Replaced`). It also leaves if its paste failed and its source path is no longer
+  taken: a Replace that failed after step 1 had already moved it. The rest stay: already
+  here, skipped, and failed with the source still in place. Every Phase 2 outcome stays
+  as it was, with one exception: a cut whose source was gone before the paste
+  (`Source does not exist`) now leaves the clipboard too, where Phase 2 kept it. No gate
+  covers that exception. After a copy the clipboard is unchanged.
+- **What the dialog holds.** `AppMode` derives `PartialEq` and `FileEntry` does not, so
+  the dialog holds the clashing sources as paths, not entries. The tally type it holds
+  derives `PartialEq`.
+- **Known limit: a paste that clashes with itself.** The clipboard is the visible
+  entries of one pane (`input.rs:copy_to_clipboard`), so its names come from one folder
+  and do not repeat. The one way two of its items can clash with each other is names
+  that differ only in case, copied from a case-sensitive volume into a case-insensitive
+  one. Then pass 1 places the first, and Replace sends it to the trash for the second.
+  It can be recovered from the trash; nothing guards against it.
+
+**Tests.**
+- The stand-in trash renames into `trash/{k}/{name}`, where `k` is one more than the
+  number of entries already in `trash/`. `trash/` is in the test's temp folder, beside
+  the folders the paste goes between, and never inside a folder a pane shows.
+- A TUI test installs the stand-in by setting `App`'s trash function after
+  `App::for_test`.
 
 ## 3. Open questions
 
@@ -624,6 +767,17 @@ instead, rather than a cap being raised.
   raise their caps? *(design call: owner.)* Blocks Phase 2's close-out.~~
   **RESOLVED 2026-12-10, decided by the owner: split.** New rules `tui-paste` and
   `core-paste`; no cap is raised. Landed in §2.15 and Phase 2's close-out.
+- **OQ-9** — Phase 3's close-out may push `core-paste.md` (87/100, predicted about 99)
+  or `tui-paste.md` (56/80, predicted about 72) past its cap. OQ-8 says split, never
+  raise, but a new rule file's cap is the owner's to set. If one would pass its cap,
+  what splits off, and under what cap? *(design call: owner.)*
+  - Recommended for `core-paste.md`: Keep both, Replace and the trash leave it for a
+    new `rules/core-replace.md` (sources `crates/panex-core/src/lib.rs`,
+    `max_lines: 60`). `core-paste.md` would keep a one-line pointer to it.
+  - It blocks Phase 3's close-out only if a cap would be passed. In that case the
+    build stops before the rules commit and asks, because gate 10's `spec-lint` cannot
+    pass until then.
+  - Raised in review round 1 of Phase 3, 2026-12-10.
 
 ## 4. Implementation phases
 
@@ -1000,39 +1154,170 @@ appears in the other; nothing a paste refuses changes any pane.*
 *OQ-1 decided B. Produces the observable: yes. After a clashing paste, every pane shows the
 chosen result: both entries, the new one in place of the old, or nothing changed.*
 
-- **Scope, core:**
-  - `OnClash` gains `KeepBoth` and `Replace`; `Pasted` gains `Replaced(String)`.
-  - `pub fn paste_entry_with(…, trash: &dyn Fn(&Path) -> Result<(), String>)`;
-    `paste_entry` passes `delete_entry(path, false)`. Replace as §2.7, stage then swap.
-  - Nothing changes in `copy_entry` or `move_entry`: their clash refusal is Phase 2's.
+*Scope, gates and predictions rewritten in review round 1 of Phase 3, 2026-12-10; the
+design they build is §2.16.*
+
+- **Scope, core** (`crates/panex-core/src/lib.rs`):
+  - `OnClash` gains `KeepBoth` and `Replace`. `Pasted` gains `Replaced(String)`: the
+    path the source now has, `dest_dir` joined with its name.
+  - `pub fn paste_entry_with(source: &str, dest_dir: &str, kind: PasteKind, on_clash:
+    OnClash, trash: &dyn Fn(&Path) -> Result<(), String>) -> Result<Pasted, String>`, as
+    §2.16. `paste_entry` becomes `paste_entry_with(…, &move_to_trash)`, unchanged for
+    `Refuse`.
+  - `pub fn move_to_trash(path: &Path) -> Result<(), String>`, the wrapper over
+    `lib.rs:delete_entry(_, false)` (§2.16).
+  - A private `move_to(src, dest_path)`, the cut's counterpart of `lib.rs:copy_to`
+    (§2.16).
+  - Nothing changes in `copy_entry`, `move_entry` or `delete_entry`.
+  - Tests go in `copy_move_tests`.
+    - None makes a symlink, so none is `#[cfg(unix)]`, and all of them run on Windows.
+    - Every Keep both and Replace call goes through `paste_entry_with` with a stand-in
+      trash (§2.13, §2.16).
+    - No assertion prints an absolute path (Phase 1's rule).
+    - The helper `TempDir::show` matches `Pasted` exhaustively. Inside its own crate
+      `#[non_exhaustive]` does not relax a match, so it gains a `Replaced` arm. No
+      assertion changes.
 - **Scope, TUI:**
-  - A new `AppMode` variant for the dialog (`crates/panex-tui/src/app.rs:AppMode`),
-    holding the destination, the clashing entries, the paste kind, the first pass's
-    tally, and the selected button. Buttons Keep both (default) / Replace / Skip;
-    `←`/`→`/`h`/`l` move, `Enter` picks, `k`/`r`/`s` pick directly, `Esc` is Skip.
-  - Drawn like the delete confirmation (`crates/panex-tui/src/ui.rs`), with its own
-    key hint in the status bar.
-  - `paste_clipboard` runs the two passes of §2.8. `App` holds the trash function
-    (§2.13).
-- **Exit gate:**
-  1. Core, with the stand-in trash: Keep both for a file and a folder gives
-     `Renamed(... (2) ...)`, old entry unchanged. Replace for a file, a folder, a file
-     over a folder and a folder over a file gives `Replaced`, the old entry is in the
-     stand-in `trash/`, and no file of the old folder remains at the destination.
-  2. Core: a stand-in trash that fails: the old entry is unchanged, the staged copy is
-     at `name (2)`, and the error names it.
-  3. TUI: a paste of three items, two clashing: one dialog, reading
-     `2 items already exist here`; the non-clashing item is already listed while it is
-     open; `k` gives two `(2)` entries; `r` gives the new content under the old names
-     and two entries in the stand-in trash; `Esc` changes nothing further.
-  4. No test calls `delete_entry` with `false`, checked by search over the test
-     modules.
-  5. `cargo check --workspace`; the test command of §2.13; `App::new()` count 22.
-- **Predictions:** all new; none passes before the phase. Existing tests unchanged,
-  Phase 2's gate 5 included: the primitives still refuse every clash. The GUI sees no
-  change (§2.12).
-- **Close-out:** §2.15 row 3. Shipped date into `phases[2]`. Its release is a second
-  one, after the owner's yes (§2.14).
+  - `crates/panex-tui/src/app.rs:AppMode` gains a variant for the dialog. It holds the
+    destination, the paste kind, the clashing sources' paths, the first pass's tally,
+    the paste's item count and the selected button (§2.16 says why paths).
+  - `crates/panex-tui/src/app.rs:App` gains its trash function,
+    `Box<dyn Fn(&Path) -> Result<(), String>>`. `App::new` sets `move_to_trash`, and
+    `App::for_test` a function returning `Err("No trash in tests")` (§2.13).
+  - `crates/panex-tui/src/input.rs:paste_clipboard` runs pass 1 and opens the dialog
+    (§2.16). A new key handler for the mode, dispatched from
+    `input.rs:handle_key_event`, runs pass 2. The tally gains `replaced`, and
+    `input.rs:paste_status` gets its texts.
+  - `crates/panex-tui/src/ui.rs`: the dialog drawn beside `ui.rs:render_confirm_dialog`,
+    and its hint in `ui.rs:render_status_bar`.
+  - **One existing test changes, by design:** Phase 2's gate 9,
+    `paste_tests::a_taken_name_is_skipped_and_the_rest_paste`.
+    - Its `p` now opens the dialog, so the test presses `Esc` after `p`.
+    - What it asserts stays, the status included
+      (`Pasted 2 item(s); 1 skipped: name taken`), because the status after the dialog
+      counts both passes.
+    - The edit lands in the commit that adds the dialog. On today's code `Esc` in
+      Normal mode clears the status, so the edited test fails there.
+- **Exit gate:** gates 1–8 are tests: 1–4 in `copy_move_tests`, 5–8 in `paste_tests`.
+  Each one in core runs for a copy and for a cut unless it says otherwise.
+  1. **Core, Keep both**, with a stand-in trash.
+     - Setup: `s/x.txt` and `s/F` (holding `a.txt` and `sub/b.txt`), into `d`, which
+       holds its own `x.txt` and `F`.
+     - Results: `Renamed(d/x (2).txt)` and `Renamed(d/F (2))`. Each new entry has its
+       source's bytes or tree. `d/x.txt` and `d/F` are unchanged. The trash is empty.
+     - After a copy the source is unchanged; after a cut it is gone from `s`.
+  2. **Core, Replace**, with the stand-in: file over file, folder over folder, file
+     over folder, folder over file. Each of the eight runs (four cases, as a copy and as
+     a cut) has its own temp folder, and so its own `trash/`.
+     - `Replaced(d/{name})`, and the name holds exactly the source's bytes or tree: a
+       file only in the old folder is not there.
+     - The old entry is at `trash/1/{name}` with its bytes or tree. No `{name} (2)`
+       remains.
+     - After a copy the source is unchanged; after a cut it is gone.
+  3. **Core, Replace that fails**, a file copied onto a file.
+     - A trash returning `Err("refused")` gives exactly
+       `Err("Could not move 'x.txt' to the trash; the pasted copy is 'x (2).txt': refused")`.
+     - A trash returning `Ok(())` that moves nothing gives exactly
+       `Err("'x.txt' is still taken after moving it to the trash; the pasted copy is 'x (2).txt'")`.
+       A step 3 that renames without checking fails this, because the rename replaces
+       `d/x.txt` (F6).
+     - In both, `d/x.txt` keeps its old bytes, and `d/x (2).txt` holds the new.
+  4. **Core, the old entry holds the source.** `A/F` holds `keep.txt` and
+     `sub/F/new.txt`. Replace `A/F/sub/F` into `A`:
+     - A copy gives exactly `Err("Cannot replace 'F': the source is inside it")`.
+       `A`'s tree is unchanged, and the trash is empty.
+     - A cut gives `Replaced(A/F)`. `A/F` then holds exactly `new.txt`, and the trash
+       holds the old `F`, with `keep.txt` and an empty `sub`.
+  5. **TUI, three items, two clashing.**
+     - Setup: two panes, on `S` (holding `a.txt`, `b.txt`, `c.txt`, reading `new`) and
+       `D` (holding `b.txt`, `c.txt`, reading `old`). The stand-in is installed.
+       `Ctrl+a`, `y`, `Tab`, `p`.
+     - At that point: the mode is the dialog, its message is
+       `2 items already exist here`, `D`'s pane lists `a.txt`, and the trash is empty.
+     - Each of the following is its own test from that state. After each, the mode is
+       Normal.
+     - `k`, and `Enter` with nothing moved: `D` lists `a.txt`, `b (2).txt`, `b.txt`,
+       `c (2).txt`, `c.txt`. `b.txt` and `c.txt` read `old`. Status
+       `Pasted 3 item(s) (2 under a new name)`. The trash is empty.
+     - `r`, and `→` `Enter`: `D` lists `a.txt`, `b.txt`, `c.txt`, all reading `new`.
+       The trash holds two entries, reading `old`. Status `Pasted 1 item(s); 2 replaced`.
+     - `s`, `Esc`, and `→` `→` `→` `Enter` (the selection stops at Skip): `D` lists
+       `a.txt`, `b.txt`, `c.txt`, with `b.txt` and `c.txt` reading `old`. Status
+       `Pasted 1 item(s); 2 skipped: name taken`. The trash is empty.
+  6. **TUI, a cut of one item.** `b.txt` from `S` into `D`, which holds a `b.txt`; the
+     stand-in is installed.
+     - `r`: status `Replaced b.txt`. `S` no longer lists it, `D`'s `b.txt` reads `new`,
+       and the clipboard is empty (none).
+     - `Esc` instead: status `Skipped b.txt: the name is taken here`. The clipboard
+       still holds `b.txt` as a cut.
+  7. **TUI, `App::for_test`'s own trash.** The cut of gate 6, then `r`, with no
+     stand-in installed.
+     - Status:
+       `Paste errors: Could not move 'b.txt' to the trash; the pasted copy is 'b (2).txt': No trash in tests`.
+     - `D` lists `b (2).txt` (reading `new`) and `b.txt` (reading `old`). `S` no longer
+       lists `b.txt`.
+     - The clipboard is empty, because its source moved (§2.16).
+  8. Phase 2's gate-9 test, edited as in scope, passes.
+  9. **No test reaches the real trash.** Each hit below is recorded in the Measured
+     block.
+     - `grep -n 'delete_entry(\|move_to_trash' crates/panex-core/src/lib.rs crates/panex-tui/src/input.rs crates/panex-tui/src/app.rs`:
+       every hit is above its file's first test module, the first line
+       `grep -nE '^#\[cfg\((all\()?test'` finds: `lib.rs`'s module `tests` and
+       `input.rs`'s first test module on `0505a14`. `app.rs` has none.
+     - `grep -n 'OnClash::KeepBoth\|OnClash::Replace' crates/panex-core/src/lib.rs crates/panex-tui/src/input.rs`:
+       every hit below that line is an argument of a `paste_entry_with(` call whose
+       trash is a stand-in.
+     - `grep -n "Char('p')\|Char('v')\|paste_clipboard(" crates/panex-tui/src/*.rs`:
+       every hit in a test module is in a test that builds its `App` with
+       `App::for_test`.
+  10. On the last commit:
+      - `cargo check --workspace` passes;
+      - the test command of §2.13 passes;
+      - the `App::new()` count of §2.13 is at most 22;
+      - `spec-lint` reports 0 errors, so each rule file of §2.15 row 3 is within its
+        cap.
+  11. **Windows.** Phase 2's gate 12 applies to this phase: the run of
+      `core-windows.yml` on the pushed head concludes `success`. It is checked with
+      the same command, and the run's id goes in the Measured block. If the run fails,
+      Phase 2's gate 12 says what to do, with two readings:
+      - "a test Phase 2 adds" means a test this phase adds;
+      - "an older test" means any test of Phases 1 and 2 compiled there.
+  12. `git diff --name-only main...HEAD` lists only files under `crates/panex-core/`,
+      `crates/panex-tui/`, `rules/` and `specs/`.
+- **Predictions.** Measured on `0505a14` in review round 1 of Phase 3: `panex-core` 50
+  passed; `panex-tui` 85 passed and 1 ignored; `cargo check --workspace` passes;
+  `App::new()` count 22.
+  - **No test-first commit.** Every test of gates 1–7 needs API or a mode that does not
+    exist yet, so none compiles on today's code.
+  - **Existing tests.** Exactly one changes outcome: Phase 2's gate-9 test, by the edit
+    in scope. `TempDir::show` gains an arm. Every other test of both crates passes
+    unchanged, Phase 2's gate 5 included, because the primitives still refuse every
+    clash.
+  - **Gate 9's searches** hit `lib.rs:delete_entry`, `lib.rs:paste_entry`,
+    `input.rs:confirm_execute`, `app.rs:App::new`, and the new `move_to_trash`, all
+    outside test modules. Unmeasured.
+  - **Windows.** Phase 3's core tests pass there. Unmeasured. The stand-in and the
+    swap rename a file or a folder to a free name on one volume, which Windows allows.
+  - **Rules**, body lines against cap, measured, then predicted:
+    - `core-paste.md` 87/100 → about 99;
+    - `tui-paste.md` 56/80 → about 72;
+    - `tui-keys.md` 90/100 → about 94;
+    - `tui-render.md` 85/90 → about 88;
+    - `tui-loop-and-state.md` 65/80 → about 67.
+
+    `core-paste.md` is the tightest (OQ-9).
+  - **The GUI** sees no change (§2.12).
+- **Close-out:** §2.15 row 3. Commits, in order:
+  - core: the API, `move_to`, the tests and `show`'s arm;
+  - TUI: the dialog, its keys and drawing, the trash on `App`, the gate-9 edit, and
+    the tests;
+  - rules and README.
+
+  These make one push, and gate 11 runs on it. Then the shipped date goes into
+  `phases[2]` and a Measured block under this phase, in a spec-only commit pushed on
+  its own, as for Phase 2. Phase 3's release is a second one, after the owner's yes
+  (§2.14). At that release, `crates/panex-tui/Cargo.toml` must name the 0.5.x of core
+  that has `paste_entry_with`; it names 0.5.0 today, which lacks it.
 
 <!--
 The review record is a sibling file, not a section: it lives at
