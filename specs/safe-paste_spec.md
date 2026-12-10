@@ -503,6 +503,8 @@ release step, and every step below still needs the owner's yes when it comes.
   then names `version = "0.5.0"`, because `^0.4.3` does not match 0.5, and bumps its
   own version. Core must be on crates.io before the TUI is published. **It waits until
   the Windows CI job of Phase 2 (OQ-4) passes** (decided by the owner, 2026-12-10).
+  That run is also Phase 2's exit gate 12, and stays a condition of the release
+  (decided by the owner, 2026-12-10).
 - **Phase 3 after it.** Phase 3 adds API only (new `#[non_exhaustive]` variants and
   `paste_entry_with`), so its core is a 0.5.x patch, and the TUI then names that 0.5.x
   as its minimum, since 0.5.0 lacks what it calls. That is a second release, and a
@@ -516,8 +518,10 @@ release step, and every step below still needs the owner's yes when it comes.
     so publishing either crate never meets it.
   - A yanked version that is already locked still builds, `release.yml`'s GUI build
     included.
-  - So the release of this section needs no `cargo update` for it. Updating it
-    changes the GUI's build, and is the owner's call, separate from px-001.
+  - So the release of this section needs no `cargo update` for it.
+  - **Left as it is** (decided by the owner, 2026-12-10). It is only in the GUI's
+    tree, and the GUI is frozen, so there is no separate update while it stays
+    frozen.
 - Versions to bump, all needing the owner's yes: `crates/panex-core/Cargo.toml`,
   `crates/panex-tui/Cargo.toml` (its own version and the core version it names), and,
   for a `v*` tag, the GUI's `package.json`, `tauri.conf.json` and `src-tauri`
@@ -528,7 +532,7 @@ release step, and every step below still needs the owner's yes when it comes.
 | Phase | `rules/` | User-facing docs |
 |---|---|---|
 | 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
-| 2 | split `core-fs.md` (80/80 after Phase 1). Its Copy and Move sections leave for a new `core-paste.md` (sources `crates/panex-core/src/lib.rs`, `max_lines: 100`), which holds copy, move and `paste_entry`, the names of §2.4, and the rules for the same entry, own folder, inside itself and a clash, with every error string. `core-fs.md` keeps Listing, Rename, Delete and Create, and its `covers` drops copy, move, overwrite and volumes. Split `tui-file-actions.md` (70/70): its Clipboard and Paste sections leave for a new `tui-paste.md` (sources `crates/panex-tui/src/input.rs`, `max_lines: 80`), which holds the clipboard, paste, §2.10's status and the clipboard after a cut. `tui-file-actions.md` keeps the rest, including its table of panes re-read | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: one line, beside the release workflows, naming `core-windows.yml`, what starts it (a push on any branch that touches core or the root manifests) and that it runs core's tests on Windows and starts no release |
+| 2 | split `core-fs.md` (80/80 after Phase 1). Its Copy and Move sections leave for a new `core-paste.md` (sources `crates/panex-core/src/lib.rs`, `max_lines: 100`), which holds copy, move and `paste_entry`, the names of §2.4, and the rules for the same entry, own folder, inside itself and a clash, with every error string. `core-fs.md` keeps Listing, Rename, Delete and Create, and its `covers` drops copy, move, overwrite and volumes. Split `tui-file-actions.md` (70/70): its Clipboard and Paste sections leave for a new `tui-paste.md` (sources `crates/panex-tui/src/input.rs`, `max_lines: 80`), which holds the clipboard, paste, §2.10's status and the clipboard after a cut. `tui-file-actions.md` keeps the rest, including its table of panes re-read. The two new caps, 100 and 80, were decided by the owner, 2026-12-10 | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: one line, beside the release workflows, naming `core-windows.yml`, what starts it (a push on any branch that touches core or the root manifests) and that it runs core's tests on Windows and starts no release |
 | 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
 
 **`docs/file-operations.md` is left alone by every phase** (OQ-7, decided by the
@@ -537,7 +541,8 @@ they refuse; the rules are the record of that.
 
 **Split, not a raised cap** (OQ-8, decided by the owner, 2026-12-10). The new rules
 are `rules/tui-paste.md` and `rules/core-paste.md`, made in Phase 2's close-out; no
-cap is raised. `tui-file-actions.md` is at 70/70 before paste grows a status table, a
+cap is raised. Their caps are `core-paste` 100 lines and `tui-paste` 80, and no
+existing cap changes (decided by the owner, 2026-12-10). `tui-file-actions.md` is at 70/70 before paste grows a status table, a
 clipboard rule and a dialog; raising the cap buys one phase. Paste is one subject with
 its own sources of truth in both crates, and `rules/INDEX.md` is read before changing
 a subsystem, so a `tui-paste` line there is easier to find than a longer
@@ -594,7 +599,8 @@ instead, rather than a cap being raised.
   entry (Phase 1 gate 9 records it as behaviour on Unix). Landed in Phase 2's scope,
   §2.14 and §2.15.
   **Review round 1 of Phase 2, 2026-12-10:**
-  - The job's form is in Phase 2's scope, and its run is Phase 2's gate 12.
+  - The job's form is in Phase 2's scope, and its run is Phase 2's gate 12 and a
+    condition of the release (decided by the owner, 2026-12-10).
   - From Phase 2, the hard-link gap no longer risks data. A hard link of the source in
     another folder takes the name, so where `same_entry` misses it, `copy_entry`
     refuses it as a clash. Only the message differs from Unix.
@@ -817,8 +823,8 @@ appears in the other; nothing a paste refuses changes any pane.*
     The core tests that already exist and compile there are Phase 1's five that are
     not `#[cfg(unix)]`: gates 1, 2, 6, 7 and 8 of `copy_move_tests`. The module
     `tests` is macOS and Linux only, and `config.rs` has no tests.
-  - **Its run is part of this phase's exit gate (gate 12).** The release after this
-    phase waits on it as well (§2.14).
+  - **Its run is part of this phase's exit gate (gate 12)** (decided by the owner,
+    2026-12-10). The release after this phase waits on it as well (§2.14).
 - **Exit gate:**
   1. Core, names: every row of §2.4's table, each as a test in a temp folder. A taken
      `(2)` gives `(3)`. On a case-insensitive volume (detected at run time),
@@ -932,7 +938,8 @@ appears in the other; nothing a paste refuses changes any pane.*
   These make one push. Gate 12 is checked on that push. Once it passes, the shipped
   date goes into `phases[1]`, and what was measured goes in a Measured block under
   this phase. Both go in one commit that changes only this spec, pushed on its own:
-  the date records a gate that only the push can run. The release of §2.14 follows
+  the date records a gate that only the push can run (decided by the owner,
+  2026-12-10: the second push is accepted). The release of §2.14 follows
   this phase, with the owner's yes.
 
 ### Phase 3 — the clash question: keep both, replace into the trash, or skip
