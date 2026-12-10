@@ -2,3 +2,23 @@
 
 # Rules
 
+- **[core-config](core-config.md)** — generated 2026-12-10 · 1 source · 40/40 lines
+  The shape of the config file, how it is loaded and saved, and how favorites and per-extension openers are looked up.
+- **[core-fs](core-fs.md)** — generated 2026-12-10 · 1 source · 78/80 lines
+  The file operations of panex-core: what each one does, the error strings it returns, and how it behaves on overwrite and across volumes.
+- **[core-open](core-open.md)** — generated 2026-12-10 · 1 source · 60/60 lines
+  How panex-core opens files and terminals on each operating system, including the two layers of quoting a command line passes through.
+- **[tui-cards](tui-cards.md)** — generated 2026-12-10 · 4 sources · 93/100 lines
+  The card pane: the contract with the oko stream, how cards are drawn, and how selection, scrolling, keys and clicks behave in it.
+- **[tui-file-actions](tui-file-actions.md)** — generated 2026-12-10 · 1 source · 70/70 lines
+  What clipboard, paste, rename, delete, create and open do from the terminal program, and which panes are refreshed after each.
+- **[tui-keys](tui-keys.md)** — generated 2026-12-10 · 1 source · 90/100 lines
+  The modes the keyboard can be in and the key table of each one.
+- **[tui-layout](tui-layout.md)** — generated 2026-12-10 · 2 sources · 38/50 lines
+  The tree of splits that arranges the panes, what splitting, closing and cycling panes do, and the size levels a pane is resized through.
+- **[tui-loop-and-state](tui-loop-and-state.md)** — generated 2026-12-10 · 3 sources · 65/80 lines
+  How the terminal program starts, how its event loop runs, what state App holds, and the rules by which a pane's list is refreshed, sorted and filtered.
+- **[tui-mouse](tui-mouse.md)** — generated 2026-12-10 · 1 source · 39/50 lines
+  What the mouse does: how an event is matched to a pane and a row, how a double click is recognised, and how the wheel scrolls.
+- **[tui-render](tui-render.md)** — generated 2026-12-10 · 1 source · 85/90 lines
+  How the screen outside the card pane is drawn: file panes, their column header and scroll thumb, the status bar, the dialogs and the help overlay.
