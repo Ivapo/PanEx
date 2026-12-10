@@ -187,20 +187,201 @@ pub fn copy_entry(source: &str, dest_dir: &str) -> Result<String, String> {
     // `fs::copy` onto its own source truncates it and succeeds, however the
     // destination reaches it: its own folder, a link to that folder, a hard
     // link. Refuse before any write.
-    if fs::symlink_metadata(&dest_path).is_ok() && same_entry(&src, &dest_path) {
+    if taken(&dest_path) && same_entry(&src, &dest_path) {
         return Err(format!(
             "Cannot copy '{}' onto itself",
             file_name.to_string_lossy()
         ));
     }
-
-    if src.is_dir() {
-        copy_dir_recursive(&src, &dest_path)?;
-    } else {
-        fs::copy(&src, &dest_path).map_err(|e| format!("Failed to copy file: {}", e))?;
+    if inside_itself(&src, &dest, true) {
+        return Err(inside_itself_error(file_name));
+    }
+    if taken(&dest_path) {
+        return Err(clash_error(file_name, dest_dir));
     }
 
+    copy_to(&src, &dest_path)?;
     Ok(dest_path.to_string_lossy().to_string())
+}
+
+/// How a paste places its entry: a copy, or a move after a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteKind {
+    Copy,
+    Cut,
+}
+
+/// What a paste does when the name is taken in another folder.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnClash {
+    /// Leave both entries as they are and report `Pasted::Clash`.
+    Refuse,
+}
+
+/// What `paste_entry` did. Paths are `dest_dir` joined with a name.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pasted {
+    /// Placed under its own name; the new path.
+    Placed(String),
+    /// A copy into its own folder, placed under a new name; the new path.
+    Renamed(String),
+    /// A cut into its own folder: nothing to do, nothing done.
+    AlreadyHere,
+    /// The name is taken in the destination; nothing done. The taken path.
+    Clash(String),
+}
+
+/// Paste `source` into `dest_dir`: the paste policy, in one place.
+///
+/// Checked in this order, before any write: the source exists, `dest_dir` is
+/// a folder, the name; a folder pasted inside itself is an error (a copy
+/// follows links, a cut takes the source as named); into its own folder a
+/// copy is made under the first free `name (N)` and a cut is already here;
+/// a taken name is a clash; anything else goes to `copy_entry` or
+/// `move_entry`, whose own checks apply too.
+pub fn paste_entry(
+    source: &str,
+    dest_dir: &str,
+    kind: PasteKind,
+    on_clash: OnClash,
+) -> Result<Pasted, String> {
+    let src = PathBuf::from(source);
+    if !src.exists() {
+        return Err(format!("Source does not exist: {}", source));
+    }
+    let dest = PathBuf::from(dest_dir);
+    if !dest.is_dir() {
+        return Err(format!("Destination is not a directory: {}", dest_dir));
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "Cannot determine file name".to_string())?;
+
+    if inside_itself(&src, &dest, kind == PasteKind::Copy) {
+        return Err(inside_itself_error(file_name));
+    }
+
+    if own_folder(&src, &dest) {
+        return match kind {
+            PasteKind::Copy => {
+                let new_path = free_name(&dest, file_name, src.is_dir(), dest_dir)?;
+                copy_to(&src, &new_path)?;
+                Ok(Pasted::Renamed(new_path.to_string_lossy().to_string()))
+            }
+            PasteKind::Cut => Ok(Pasted::AlreadyHere),
+        };
+    }
+
+    let dest_path = dest.join(file_name);
+    if taken(&dest_path) {
+        return match on_clash {
+            OnClash::Refuse => Ok(Pasted::Clash(dest_path.to_string_lossy().to_string())),
+        };
+    }
+
+    let placed = match kind {
+        PasteKind::Copy => copy_entry(source, dest_dir)?,
+        PasteKind::Cut => move_entry(source, dest_dir)?,
+    };
+    Ok(Pasted::Placed(placed))
+}
+
+fn inside_itself_error(name: &std::ffi::OsStr) -> String {
+    format!("Cannot paste '{}' inside itself", name.to_string_lossy())
+}
+
+fn clash_error(name: &std::ffi::OsStr, dest_dir: &str) -> String {
+    format!("'{}' already exists in {}", name.to_string_lossy(), dest_dir)
+}
+
+/// Whether a name is taken: anything there, a dangling link included, and on
+/// a case-insensitive volume a name that differs only in case.
+fn taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether `dest` is the folder `src` is in, however either is spelled. The
+/// source itself is not resolved. If either side fails to canonicalize, no.
+fn own_folder(src: &Path, dest: &Path) -> bool {
+    match (src.parent().map(fs::canonicalize), fs::canonicalize(dest)) {
+        (Some(Ok(parent)), Ok(dest_canon)) => parent == dest_canon,
+        _ => false,
+    }
+}
+
+/// Whether `src` is a folder and `dest` is that folder or below it, compared
+/// per path component. With `follow_links` the source is resolved, as a copy
+/// does; without, it is taken as named, as a move does, so a link is never a
+/// folder. Any error means no.
+fn inside_itself(src: &Path, dest: &Path, follow_links: bool) -> bool {
+    let source = if follow_links {
+        if !src.is_dir() {
+            return false;
+        }
+        fs::canonicalize(src)
+    } else {
+        let is_dir = fs::symlink_metadata(src).map(|m| m.is_dir()).unwrap_or(false);
+        let (Some(parent), Some(name), true) = (src.parent(), src.file_name(), is_dir) else {
+            return false;
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        fs::canonicalize(parent).map(|p| p.join(name))
+    };
+    match (source, fs::canonicalize(dest)) {
+        (Ok(source), Ok(dest)) => dest.starts_with(source),
+        _ => false,
+    }
+}
+
+/// The first free `name (N)` in `dest`, N from 2. A file's name is split
+/// before its last extension (`report (2).txt`, a leading dot is not one);
+/// a folder's never is. Gives up after 9999.
+fn free_name(
+    dest: &Path,
+    name: &std::ffi::OsStr,
+    is_dir: bool,
+    dest_dir: &str,
+) -> Result<PathBuf, String> {
+    let as_path = Path::new(name);
+    let (stem, ext) = if is_dir {
+        (name, None)
+    } else {
+        (as_path.file_stem().unwrap_or(name), as_path.extension())
+    };
+    for n in 2..=9999 {
+        let mut candidate = std::ffi::OsString::from(stem);
+        candidate.push(format!(" ({})", n));
+        if let Some(ext) = ext {
+            candidate.push(".");
+            candidate.push(ext);
+        }
+        let path = dest.join(&candidate);
+        if !taken(&path) {
+            return Ok(path);
+        }
+    }
+    Err(format!(
+        "No free name for '{}' in {}",
+        name.to_string_lossy(),
+        dest_dir
+    ))
+}
+
+/// Write a copy of `src` at `dest_path`, which the caller found free.
+fn copy_to(src: &Path, dest_path: &Path) -> Result<(), String> {
+    if src.is_dir() {
+        copy_dir_recursive(src, dest_path)
+    } else {
+        fs::copy(src, dest_path)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to copy file: {}", e))
+    }
 }
 
 /// Whether two paths reach the same file or folder after following links.
@@ -231,7 +412,9 @@ fn same_entry_by_path(a: &Path, b: &Path) -> bool {
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest).map_err(|e| format!("Failed to create directory: {}", e))?;
+    // `create_dir`, not `create_dir_all`: a folder that appeared since the
+    // caller found the name free fails here rather than being merged into.
+    fs::create_dir(dest).map_err(|e| format!("Failed to create directory: {}", e))?;
 
     let entries =
         fs::read_dir(src).map_err(|e| format!("Failed to read source directory: {}", e))?;
@@ -514,12 +697,19 @@ pub fn move_entry(source: &str, dest_dir: &str) -> Result<String, String> {
     // Into its own folder, however spelled, a move is already done. Saying so
     // here keeps a failing rename from falling back to a copy onto the
     // source. If either side fails to canonicalize, it is not its own folder.
-    let own_folder = match (src.parent().map(fs::canonicalize), fs::canonicalize(&dest)) {
-        (Some(Ok(parent)), Ok(dest_canon)) => parent == dest_canon,
-        _ => false,
-    };
-    if own_folder {
+    if own_folder(&src, &dest) {
         return Ok(dest_path.to_string_lossy().to_string());
+    }
+    // The source as named: a link moved into a folder its target contains
+    // nests nothing. If its rename fails, the copy fallback follows the link
+    // and refuses on its own.
+    if inside_itself(&src, &dest, false) {
+        return Err(inside_itself_error(file_name));
+    }
+    // Before the rename, which replaces a file silently. A link to the
+    // source, or a hard link of it, in another folder is a clash too.
+    if taken(&dest_path) {
+        return Err(clash_error(file_name, dest_dir));
     }
 
     // Try fast rename first (works on same volume)
@@ -822,7 +1012,7 @@ mod copy_move_tests {
             .unwrap_or(false);
         assert_eq!(
             (t.err(&r), t.read("A/F/a.txt"), t.path("A/F").is_dir(), link),
-            (some("Cannot copy 'F' onto itself"), "hello".to_string(), true, true)
+            (some("'F' already exists in <tmp>/B"), "hello".to_string(), true, true)
         );
     }
 
@@ -1079,5 +1269,346 @@ mod copy_move_tests {
             (t.err(&r), t.path("outside").exists()),
             (clash("x.txt", "d"), false)
         );
+    }
+
+    // px-001 Phase 2: `paste_entry`, and gate 5's copy onto a hard link.
+
+    impl TempDir {
+        /// A paste's result with no absolute path: paths relative to the
+        /// temp folder, joined with `/`, errors as `err` gives them.
+        fn show(&self, r: &Result<Pasted, String>) -> String {
+            let rel = |p: &str| {
+                Path::new(p)
+                    .strip_prefix(&self.0)
+                    .map(|r| {
+                        r.components()
+                            .map(|c| c.as_os_str().to_string_lossy().to_string())
+                            .collect::<Vec<_>>()
+                            .join("/")
+                    })
+                    .unwrap_or_else(|_| "<outside the temp folder>".to_string())
+            };
+            match r {
+                Ok(Pasted::Placed(p)) => format!("Placed({})", rel(p)),
+                Ok(Pasted::Renamed(p)) => format!("Renamed({})", rel(p)),
+                Ok(Pasted::AlreadyHere) => "AlreadyHere".to_string(),
+                Ok(Pasted::Clash(p)) => format!("Clash({})", rel(p)),
+                Err(_) => format!("Err({})", self.err(r).unwrap_or_default()),
+            }
+        }
+    }
+
+    fn copy_in_place(t: &TempDir, rel: &str, dir: &str) -> Result<Pasted, String> {
+        paste_entry(&t.s(rel), &t.s(dir), PasteKind::Copy, OnClash::Refuse)
+    }
+
+    /// Gate 1: a copy of `name` into its own folder `d`, beside `others`.
+    /// The source is a folder if `is_dir`. Returns what the paste reported.
+    fn renamed_as(tag: &str, name: &str, is_dir: bool, others: &[&str]) -> String {
+        let t = TempDir::new(tag);
+        t.mkdir("d");
+        let rel = format!("d/{}", name);
+        if is_dir {
+            t.mkdir(&rel);
+        } else {
+            t.write(&rel, "hello");
+        }
+        for other in others {
+            t.write(&format!("d/{}", other), "other");
+        }
+        t.show(&copy_in_place(&t, &rel, "d"))
+    }
+
+    /// Gate 1.
+    #[test]
+    fn names_a_file_with_no_extension() {
+        assert_eq!(renamed_as("p2-name-notes", "notes", false, &[]), "Renamed(d/notes (2))");
+    }
+
+    /// Gate 1.
+    #[test]
+    fn names_a_file_before_its_extension() {
+        assert_eq!(
+            renamed_as("p2-name-report", "report.txt", false, &[]),
+            "Renamed(d/report (2).txt)"
+        );
+    }
+
+    /// Gate 1.
+    #[test]
+    fn names_before_the_last_extension_only() {
+        assert_eq!(
+            renamed_as("p2-name-archive", "archive.tar.gz", false, &[]),
+            "Renamed(d/archive.tar (2).gz)"
+        );
+    }
+
+    /// Gate 1.
+    #[test]
+    fn a_leading_dot_is_not_an_extension() {
+        assert_eq!(renamed_as("p2-name-zshrc", ".zshrc", false, &[]), "Renamed(d/.zshrc (2))");
+    }
+
+    /// Gate 1.
+    #[test]
+    fn names_a_dotfile_with_an_extension() {
+        assert_eq!(
+            renamed_as("p2-name-config", ".config.json", false, &[]),
+            "Renamed(d/.config (2).json)"
+        );
+    }
+
+    /// Gate 1.
+    #[test]
+    fn names_a_folder() {
+        assert_eq!(renamed_as("p2-name-drafts", "drafts", true, &[]), "Renamed(d/drafts (2))");
+    }
+
+    /// Gate 1.
+    #[test]
+    fn never_splits_a_folder_name() {
+        assert_eq!(renamed_as("p2-name-v12", "v1.2", true, &[]), "Renamed(d/v1.2 (2))");
+    }
+
+    /// Gate 1.
+    #[test]
+    fn does_not_parse_an_existing_number() {
+        assert_eq!(
+            renamed_as("p2-name-numbered", "report (2).txt", false, &[]),
+            "Renamed(d/report (2) (2).txt)"
+        );
+    }
+
+    /// Gate 1.
+    #[test]
+    fn a_taken_2_gives_3() {
+        assert_eq!(
+            renamed_as("p2-name-taken", "report.txt", false, &["report (2).txt"]),
+            "Renamed(d/report (3).txt)"
+        );
+    }
+
+    /// Gate 1: on a case-insensitive volume, detected here, a name that
+    /// differs only in case is taken.
+    #[test]
+    fn a_name_differing_in_case_is_taken_where_the_volume_ignores_case() {
+        let probe = TempDir::new("p2-name-case-probe");
+        probe.write("probe", "");
+        let ignores_case = fs::symlink_metadata(probe.path("PROBE")).is_ok();
+        let expected = if ignores_case {
+            "Renamed(d/report (3).txt)"
+        } else {
+            "Renamed(d/report (2).txt)"
+        };
+        assert_eq!(
+            renamed_as("p2-name-case", "report.txt", false, &["REPORT (2).TXT"]),
+            expected
+        );
+    }
+
+    /// Gate 1: a dangling link takes a name.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_takes_a_name() {
+        let t = TempDir::new("p2-name-dangling");
+        t.mkdir("d");
+        t.write("d/report.txt", "hello");
+        std::os::unix::fs::symlink(t.path("nowhere"), t.path("d/report (2).txt")).unwrap();
+        assert_eq!(
+            t.show(&copy_in_place(&t, "d/report.txt", "d")),
+            "Renamed(d/report (3).txt)"
+        );
+    }
+
+    /// Gate 2.
+    #[test]
+    fn a_file_copied_into_its_own_folder_is_renamed() {
+        let t = TempDir::new("p2-own-file");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        let r = copy_in_place(&t, "d/x.txt", "d");
+        assert_eq!(
+            (t.show(&r), t.read("d/x (2).txt"), t.read("d/x.txt")),
+            ("Renamed(d/x (2).txt)".to_string(), "hello".to_string(), "hello".to_string())
+        );
+    }
+
+    /// Gate 2.
+    #[test]
+    fn a_folder_copied_into_its_own_folder_is_renamed() {
+        let t = TempDir::new("p2-own-folder");
+        folder_f(&t);
+        let before = t.tree("F");
+        let r = paste_entry(&t.s("F"), &t.0.to_string_lossy(), PasteKind::Copy, OnClash::Refuse);
+        assert_eq!(
+            (
+                t.show(&r),
+                t.tree("F (2)") == before,
+                t.read("F (2)/a.txt"),
+                t.read("F (2)/sub/b.txt"),
+                t.tree("F") == before
+            ),
+            (
+                "Renamed(F (2))".to_string(),
+                true,
+                "hello".to_string(),
+                "world".to_string(),
+                true
+            )
+        );
+    }
+
+    /// Gate 2.
+    #[test]
+    fn a_cut_into_its_own_folder_is_already_here() {
+        let t = TempDir::new("p2-own-cut");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        let before = t.tree("d");
+        let r = paste_entry(&t.s("d/x.txt"), &t.s("d"), PasteKind::Cut, OnClash::Refuse);
+        assert_eq!(
+            (t.show(&r), t.tree("d") == before, t.read("d/x.txt")),
+            ("AlreadyHere".to_string(), true, "hello".to_string())
+        );
+    }
+
+    /// Gate 3: copy and cut, into `F` and into `F/sub`.
+    #[test]
+    fn paste_refuses_a_folder_inside_itself() {
+        let t = TempDir::new("p2-paste-inside");
+        folder_f(&t);
+        let before = t.tree("F");
+        let mut shown = Vec::new();
+        for kind in [PasteKind::Copy, PasteKind::Cut] {
+            for dest in ["F", "F/sub"] {
+                let r = paste_entry(&t.s("F"), &t.s(dest), kind, OnClash::Refuse);
+                shown.push(t.show(&r));
+            }
+        }
+        let refused = "Err(Cannot paste 'F' inside itself)".to_string();
+        assert_eq!((shown, t.tree("F") == before), (vec![refused; 4], true));
+    }
+
+    /// Gate 3: a link to `F`, pasted into `F/sub`. A copy follows the link
+    /// and is refused; a cut moves the link, which nests nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_pasted_inside_its_target() {
+        let t = TempDir::new("p2-paste-link-inside");
+        folder_f(&t);
+        std::os::unix::fs::symlink(t.path("F"), t.path("L")).unwrap();
+        let before = t.tree("F");
+        let copy = paste_entry(&t.s("L"), &t.s("F/sub"), PasteKind::Copy, OnClash::Refuse);
+        let unchanged = t.tree("F") == before;
+        let cut = paste_entry(&t.s("L"), &t.s("F/sub"), PasteKind::Cut, OnClash::Refuse);
+        let moved = fs::symlink_metadata(t.path("F/sub/L"))
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        assert_eq!(
+            (t.show(&copy), unchanged, t.show(&cut), moved, t.path("L").exists()),
+            (
+                "Err(Cannot paste 'L' inside itself)".to_string(),
+                true,
+                "Placed(F/sub/L)".to_string(),
+                true,
+                false
+            )
+        );
+    }
+
+    /// Gate 3: `P/L` a link to `P`, copied into `P`. Inside itself is
+    /// checked before own folder, so it is refused, not renamed and nested.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_its_own_folder_copied_there_is_refused() {
+        let t = TempDir::new("p2-paste-link-own");
+        t.mkdir("P");
+        t.write("P/a.txt", "hello");
+        std::os::unix::fs::symlink(t.path("P"), t.path("P/L")).unwrap();
+        let before = t.tree("P");
+        let r = copy_in_place(&t, "P/L", "P");
+        assert_eq!(
+            (t.show(&r), t.tree("P") == before),
+            ("Err(Cannot paste 'L' inside itself)".to_string(), true)
+        );
+    }
+
+    /// Gate 4: a file, by copy and by cut.
+    #[test]
+    fn paste_skips_a_file_clash() {
+        let t = TempDir::new("p2-paste-file-clash");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "new");
+        t.write("d/x.txt", "old");
+        let mut shown = Vec::new();
+        for kind in [PasteKind::Copy, PasteKind::Cut] {
+            let r = paste_entry(&t.s("s/x.txt"), &t.s("d"), kind, OnClash::Refuse);
+            shown.push(t.show(&r));
+        }
+        assert_eq!(
+            (shown, t.read("s/x.txt"), t.read("d/x.txt")),
+            (
+                vec!["Clash(d/x.txt)".to_string(); 2],
+                "new".to_string(),
+                "old".to_string()
+            )
+        );
+    }
+
+    /// Gate 4: a folder, by copy and by cut. No merge.
+    #[test]
+    fn paste_skips_a_folder_clash() {
+        let t = TempDir::new("p2-paste-dir-clash");
+        two_folders_f(&t);
+        let mut shown = Vec::new();
+        for kind in [PasteKind::Copy, PasteKind::Cut] {
+            let r = paste_entry(&t.s("s/F"), &t.s("d"), kind, OnClash::Refuse);
+            shown.push(t.show(&r));
+        }
+        assert_eq!(
+            (shown, t.tree("d/F"), t.read("d/F/a.txt"), t.tree("s/F")),
+            (
+                vec!["Clash(d/F)".to_string(); 2],
+                vec!["a.txt".to_string(), "only_dest.txt".to_string()],
+                "old".to_string(),
+                vec!["a.txt".to_string(), "only_src.txt".to_string()]
+            )
+        );
+    }
+
+    /// Gate 4: a dangling link at the name is a clash, never written through.
+    #[cfg(unix)]
+    #[test]
+    fn paste_skips_a_dangling_link_at_the_name() {
+        let t = TempDir::new("p2-paste-dangling");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        std::os::unix::fs::symlink(t.path("outside"), t.path("d/x.txt")).unwrap();
+        let r = paste_entry(&t.s("s/x.txt"), &t.s("d"), PasteKind::Copy, OnClash::Refuse);
+        assert_eq!(
+            (t.show(&r), t.path("outside").exists()),
+            ("Clash(d/x.txt)".to_string(), false)
+        );
+    }
+
+    /// Gate 5: a copy onto a hard link of the source in another folder. On
+    /// Unix it is the same entry; elsewhere `same_entry` does not see hard
+    /// links, and the clash refusal catches it.
+    #[test]
+    fn copy_refuses_a_hard_link_of_the_source_in_another_folder() {
+        let t = TempDir::new("p2-copy-hard-link");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        fs::hard_link(t.path("s/x.txt"), t.path("d/x.txt")).unwrap();
+        let r = copy_entry(&t.s("s/x.txt"), &t.s("d"));
+        let expected = if cfg!(unix) {
+            some("Cannot copy 'x.txt' onto itself")
+        } else {
+            clash("x.txt", "d")
+        };
+        assert_eq!((t.err(&r), t.read("s/x.txt")), (expected, "hello".to_string()));
     }
 }
