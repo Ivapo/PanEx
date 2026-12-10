@@ -1,0 +1,22 @@
+name: Core tests (Windows)
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'crates/panex-core/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/core-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p panex-core --locked
