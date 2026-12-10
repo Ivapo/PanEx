@@ -699,6 +699,39 @@ mod copy_move_tests {
                 e.replace(self.0.to_string_lossy().as_ref(), "<tmp>")
             })
         }
+
+        /// Every path below `rel`, relative to it, joined with `/`, sorted.
+        /// What cannot be read is left out.
+        fn tree(&self, rel: &str) -> Vec<String> {
+            fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+                let Ok(entries) = fs::read_dir(dir) else { return };
+                for entry in entries.flatten() {
+                    let name = format!("{}{}", prefix, entry.file_name().to_string_lossy());
+                    out.push(name.clone());
+                    let is_dir = fs::symlink_metadata(entry.path())
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false);
+                    if is_dir {
+                        walk(&entry.path(), &format!("{}/", name), out);
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(&self.path(rel), "", &mut out);
+            out.sort();
+            out
+        }
+    }
+
+    /// The clash error for `name` in the folder `rel` of the temp folder,
+    /// with the temp folder named `<tmp>`. Built with `Path::join`, so the
+    /// separator is the platform's, as in the error itself.
+    fn clash(name: &str, rel: &str) -> Option<String> {
+        Some(format!(
+            "'{}' already exists in {}",
+            name,
+            Path::new("<tmp>").join(rel).display()
+        ))
     }
 
     impl Drop for TempDir {
@@ -859,6 +892,192 @@ mod copy_move_tests {
                 same("d/x.txt", "hard.txt"),
             ),
             (true, false, false, false)
+        );
+    }
+
+    // px-001 Phase 2, gate 11: the cases of gates 3 and 5 that use only
+    // `copy_entry` and `move_entry`, written before the fix.
+
+    /// `F` holding `a.txt` and `sub/b.txt`.
+    fn folder_f(t: &TempDir) {
+        t.mkdir("F/sub");
+        t.write("F/a.txt", "hello");
+        t.write("F/sub/b.txt", "world");
+    }
+
+    /// Gate 3: `(error, tree unchanged, entries in the tree)`. A count, not
+    /// the tree, so that a failure that nests hundreds of levels stays short.
+    fn inside_itself_outcome(
+        t: &TempDir,
+        dest: &str,
+        op: fn(&str, &str) -> Result<String, String>,
+    ) -> (Option<String>, bool, usize) {
+        folder_f(t);
+        let before = t.tree("F");
+        let r = op(&t.s("F"), &t.s(dest));
+        let after = t.tree("F");
+        (t.err(&r), after == before, after.len())
+    }
+
+    /// Runs a gate-3 case on a thread with a 64 MiB stack. Unguarded, a copy
+    /// into itself nests about 470 levels before a filesystem call fails, and
+    /// the recursions that make, list and remove that tree overflow a test
+    /// thread's default stack in a debug build, which aborts every test.
+    fn on_a_big_stack(
+        tag: &'static str,
+        dest: &'static str,
+        op: fn(&str, &str) -> Result<String, String>,
+    ) -> (Option<String>, bool, usize) {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let t = TempDir::new(tag);
+                inside_itself_outcome(&t, dest, op)
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// Gate 3.
+    #[test]
+    fn copy_refuses_a_folder_into_itself() {
+        assert_eq!(
+            on_a_big_stack("p2-copy-into-itself", "F", copy_entry),
+            (some("Cannot paste 'F' inside itself"), true, 3)
+        );
+    }
+
+    /// Gate 3.
+    #[test]
+    fn copy_refuses_a_folder_into_a_folder_inside_it() {
+        assert_eq!(
+            on_a_big_stack("p2-copy-into-sub", "F/sub", copy_entry),
+            (some("Cannot paste 'F' inside itself"), true, 3)
+        );
+    }
+
+    /// Gate 3.
+    #[test]
+    fn move_refuses_a_folder_into_itself() {
+        assert_eq!(
+            on_a_big_stack("p2-move-into-itself", "F", move_entry),
+            (some("Cannot paste 'F' inside itself"), true, 3)
+        );
+    }
+
+    /// Gate 3.
+    #[test]
+    fn move_refuses_a_folder_into_a_folder_inside_it() {
+        assert_eq!(
+            on_a_big_stack("p2-move-into-sub", "F/sub", move_entry),
+            (some("Cannot paste 'F' inside itself"), true, 3)
+        );
+    }
+
+    /// Gate 5.
+    #[test]
+    fn copy_refuses_a_file_clash_in_another_folder() {
+        let t = TempDir::new("p2-copy-file-clash");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "new");
+        t.write("d/x.txt", "old");
+        let r = copy_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("s/x.txt"), t.read("d/x.txt")),
+            (clash("x.txt", "d"), "new".to_string(), "old".to_string())
+        );
+    }
+
+    /// `s/F` and `d/F`, each with a file of its own and one shared name.
+    fn two_folders_f(t: &TempDir) {
+        t.mkdir("s/F");
+        t.mkdir("d/F");
+        t.write("s/F/a.txt", "new");
+        t.write("s/F/only_src.txt", "src");
+        t.write("d/F/a.txt", "old");
+        t.write("d/F/only_dest.txt", "dest");
+    }
+
+    /// Gate 5: no merge.
+    #[test]
+    fn copy_refuses_a_folder_clash_in_another_folder() {
+        let t = TempDir::new("p2-copy-dir-clash");
+        two_folders_f(&t);
+        let r = copy_entry(&t.s("s/F"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.tree("d/F"), t.read("d/F/a.txt"), t.tree("s/F")),
+            (
+                clash("F", "d"),
+                vec!["a.txt".to_string(), "only_dest.txt".to_string()],
+                "old".to_string(),
+                vec!["a.txt".to_string(), "only_src.txt".to_string()]
+            )
+        );
+    }
+
+    /// Gate 5.
+    #[test]
+    fn move_refuses_a_file_clash_in_another_folder() {
+        let t = TempDir::new("p2-move-file-clash");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "new");
+        t.write("d/x.txt", "old");
+        let r = move_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("s/x.txt"), t.read("d/x.txt")),
+            (clash("x.txt", "d"), "new".to_string(), "old".to_string())
+        );
+    }
+
+    /// Gate 5: the destination folder is not empty, so a rename fails and
+    /// today's fallback merges.
+    #[test]
+    fn move_refuses_a_folder_clash_in_another_folder() {
+        let t = TempDir::new("p2-move-dir-clash");
+        two_folders_f(&t);
+        let r = move_entry(&t.s("s/F"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.tree("d/F"), t.read("d/F/a.txt"), t.tree("s/F")),
+            (
+                clash("F", "d"),
+                vec!["a.txt".to_string(), "only_dest.txt".to_string()],
+                "old".to_string(),
+                vec!["a.txt".to_string(), "only_src.txt".to_string()]
+            )
+        );
+    }
+
+    /// Gate 5: a hard link of the source takes the name; every platform.
+    #[test]
+    fn move_refuses_a_hard_link_of_the_source_in_another_folder() {
+        let t = TempDir::new("p2-move-hard-link");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        fs::hard_link(t.path("s/x.txt"), t.path("d/x.txt")).unwrap();
+        let r = move_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.read("s/x.txt")),
+            (clash("x.txt", "d"), "hello".to_string())
+        );
+    }
+
+    /// Gate 5: a dangling link takes the name, and is never written through.
+    #[cfg(unix)]
+    #[test]
+    fn copy_refuses_a_dangling_link_at_the_name() {
+        let t = TempDir::new("p2-copy-dangling");
+        t.mkdir("s");
+        t.mkdir("d");
+        t.write("s/x.txt", "hello");
+        std::os::unix::fs::symlink(t.path("outside"), t.path("d/x.txt")).unwrap();
+        let r = copy_entry(&t.s("s/x.txt"), &t.s("d"));
+        assert_eq!(
+            (t.err(&r), t.path("outside").exists()),
+            (clash("x.txt", "d"), false)
         );
     }
 }
