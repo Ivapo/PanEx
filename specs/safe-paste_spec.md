@@ -14,7 +14,7 @@ phases:
     by: null
   - name: "Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped"
     reviewed: 2026-12-10
-    shipped: null
+    shipped: 2026-12-10
     cut: null
     by: null
   - name: "Phase 3 — the clash question: keep both, replace into the trash, or skip"
@@ -941,6 +941,59 @@ appears in the other; nothing a paste refuses changes any pane.*
   the date records a gate that only the push can run (decided by the owner,
   2026-12-10: the second push is accepted). The release of §2.14 follows
   this phase, with the owner's yes.
+- **Measured, 2026-12-10** (appended at close-out; nothing above is changed):
+  - **Gate 11, test first.** On the tests commit, §2.13's command with
+    `--no-fail-fast` failed exactly gate 11's ten tests and nothing else: `panex-core`
+    19 passed and 10 failed, `panex-tui` 79 passed and 1 ignored.
+    - The first run did not get that far. `move_refuses_a_folder_into_itself`
+      overflowed its stack, and the abort ended the whole core test binary before any
+      result was printed. Cause: a test thread's default stack is 2 MiB, and the
+      recursions over the nested tree, in a debug build, need more than that. The
+      throwaway program behind the predictions ran on a main thread.
+    - The four gate-3 cases were therefore moved onto a thread with a 64 MiB stack.
+      What they assert did not change. The second run is the one recorded here, and
+      the commit message says why.
+  - **Gate 3 today: as predicted.** `copy_entry` and `move_entry` of `F`, into `F` and
+    into `F/sub`, returned `Failed to create directory: File name too long (os error
+    63)`, and `F` was changed. `F` then held 467 entries when the target was `F`, and
+    312 when it was `F/sub`. The move kept its source. The depth of the nesting was
+    not measured separately from those counts.
+  - **Gate 5 today: as predicted**, on every case in gate 11:
+    - a copy overwrote the file, and merged the folder: `only_src.txt` was added and
+      `a.txt` was replaced;
+    - a move replaced the file and removed the source; it merged the folder and
+      removed the source folder;
+    - the copy onto a dangling link created its target;
+    - the move onto a hard link returned `Ok`, and the source stayed.
+  - **Gates 6–9 were not measured on today's code.** Their tests need `App::for_test`,
+    which comes with this phase. So these predictions are unmeasured: gate 6 fails
+    today without truncation, gates 7 and 9 describe today's paste, and gate 8 passes
+    today.
+  - **Gates 1–10 and 13 pass on the last commit:**
+    - `cargo check --workspace` passes;
+    - `panex-core` 50 passed (19 before);
+    - `panex-tui` 85 passed and 1 ignored (79 and 1 before);
+    - the `App::new()` count is 22;
+    - `spec-lint` reports 15 files, 0 errors and 0 warnings;
+    - the branch's diff is `crates/panex-core/src/lib.rs`,
+      `crates/panex-tui/src/{app,input}.rs`, `crates/panex-tui/README.md`, four rule
+      files and `rules/INDEX.md`, `core-windows.yml` and `CLAUDE.md`.
+  - **Existing tests: as predicted.** Only Phase 1's gate-5 test changed, by the edit
+    in scope.
+  - **Gate 12: run `48527854102`** of `core-windows.yml` on the pushed head concluded
+    `success`.
+    - It ran 31 tests: every `copy_move_tests` test that is not `#[cfg(unix)]`. Among
+      them are Phase 1's gates 1, 2, 6, 7 and 8, which pass on Windows as predicted,
+      and this phase's hard-link cases.
+    - The run warns that `actions/checkout@v4` targets Node.js 20, which is
+      deprecated and was forced onto Node.js 24. Both manifests warn that
+      `package.homepage` is redundant. Neither warning failed the run.
+  - **Rules: as predicted, `core-fs.md` got shorter:** 80 to 45 body lines. The other
+    three:
+    - `core-paste.md`: 87/100;
+    - `tui-paste.md`: 56/80;
+    - `tui-file-actions.md`: 70 to 51 of 70.
+  - **The GUI rows of §2.12 (G2, G4–G7): not verified**, as predicted.
 
 ### Phase 3 — the clash question: keep both, replace into the trash, or skip
 
