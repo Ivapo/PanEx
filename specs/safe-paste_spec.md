@@ -421,7 +421,7 @@ The core error strings the GUI can now show:
 | # | GUI flow | Today | What the GUI user sees after |
 |---|---|---|---|
 | G1 | A copy dropped in its own folder, if the GUI lets a drop land where it came from: `src/main.ts:handleDrop` asks, and "keep both" calls `copyEntry` into the same folder, then renames | the source is emptied, then renamed | Phase 1: `Operation failed: Cannot copy '{name}' onto itself`; the source is intact and not renamed |
-| G2 | `handleDrop`, "keep both" on a clash in another folder, copy or move (a paste across folders comes here too, through `src/main.ts:handlePaste`) | `copyEntry` overwrites a file or merges a folder (`moveEntry` replaces), then the GUI renames the result: the old entry's content is gone | Phase 2: `Operation failed: '{name}' already exists in {dest_dir}`; both entries unchanged, no copy made, the move's source still in place. Keep both no longer works from the GUI; Replace and Cancel do |
+| G2 | `handleDrop`, "keep both" on a clash in another folder, copy or move (a paste across folders comes here too, through `src/main.ts:handlePaste`) | `copyEntry` overwrites a file or merges a folder (`moveEntry` replaces), then the GUI renames the result: the old entry's content is gone | Phase 2: `Operation failed: '{name}' already exists in {dest_dir}`; both entries unchanged, no copy made, the move's source still in place. Keep both no longer works from the GUI; Replace and Cancel do. Accepted by the owner, 2026-12-10 (OQ-2); a fix touches GUI files and needs the owner's yes |
 | G3 | `handleDrop`, "replace" | the GUI trashes the existing entry, then copies or moves | unchanged: the trash empties the name first, so core sees no clash |
 | G4 | `handleDrop` with a clash it does not see: it compares against the pane's filtered list, so a hidden or searched-out name asks nothing | the entry is overwritten, or a folder merged, silently | Phase 2: `Operation failed: '{name}' already exists in {dest_dir}`; nothing changed |
 | G5 | `src/main.ts:handleSameDirPaste`, "keep both": copies into the parent folder, renames it there, moves it back | a same-named entry in the parent is overwritten; a hidden entry in the pane's folder holding the new name is replaced by the move | Phase 2: `Copy failed: '{name}' already exists in {folder}`. If the parent held the name: nothing changed. If the move back hit a hidden name: the renamed copy is **left in the parent folder** under the new name, which is visible there; nothing is lost |
@@ -485,7 +485,8 @@ release step, and every step below still needs the owner's yes when it comes.
 - **The release after Phase 2.** Phase 2 adds API the TUI then uses, and changes what
   `copy_entry` and `move_entry` accept (§2.2), so core is **0.5.0**. The TUI's manifest
   then names `version = "0.5.0"`, because `^0.4.3` does not match 0.5, and bumps its
-  own version. Core must be on crates.io before the TUI is published.
+  own version. Core must be on crates.io before the TUI is published. **It waits until
+  the Windows CI job of Phase 2 (OQ-4) passes** (decided by the owner, 2026-12-10).
 - **Phase 3 after it.** Phase 3 adds API only (new `#[non_exhaustive]` variants and
   `paste_entry_with`), so its core is a 0.5.x patch, and the TUI then names that 0.5.x
   as its minimum, since 0.5.0 lacks what it calls. That is a second release, and a
@@ -503,7 +504,7 @@ release step, and every step below still needs the owner's yes when it comes.
 | Phase | `rules/` | User-facing docs |
 |---|---|---|
 | 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
-| 2 | split `core-fs.md` (78/80) into `core-fs.md` and a new `core-paste.md` (copy, move, `paste_entry`, names, guards, the clash refusal); split `tui-file-actions.md` (70/70) into it and a new `tui-paste.md` (clipboard, paste, status, clipboard after a cut) | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes |
+| 2 | split `core-fs.md` (78/80) into `core-fs.md` and a new `core-paste.md` (copy, move, `paste_entry`, names, guards, the clash refusal); split `tui-file-actions.md` (70/70) into it and a new `tui-paste.md` (clipboard, paste, status, clipboard after a cut) | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes. `CLAUDE.md`: whether the Windows CI job (OQ-4) gets a line beside the release workflows, settled with its form in Phase 2's review |
 | 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
 
 **`docs/file-operations.md` is left alone by every phase** (OQ-7, decided by the
@@ -537,28 +538,43 @@ instead, rather than a cap being raised.
   files stay frozen. Landed in §2.2, §2.7, §2.9 and §2.12 (each GUI flow and what its
   user sees). Built in Phase 2, not Phase 3, so that the one release after Phase 2
   (OQ-3) carries every change to what these functions accept (§2.2).
+  **The GUI's "Keep both" (§2.12 row G2): accepted by the owner, 2026-12-10.** From
+  Phase 2, "Keep both" on a clash in the GUI shows the G2 alert and changes nothing.
+  A real fix touches GUI files, which are frozen, and needs the owner's yes. The clash
+  refusal stays in Phase 2 (decided by the owner, 2026-12-10).
 - **OQ-3** — ~~Version numbers and timing: core 0.4.4 after Phase 1 alone, or one
   release after Phase 2 or 3 with core 0.5.0 and a TUI bump? *(needs input: owner.)*
   Blocks no phase; blocks any release.~~
   **RESOLVED 2026-12-10, decided by the owner:** one release, after Phase 2: core
   0.5.0, then the TUI. No core 0.4.4 for Phase 1 alone. Every release step still needs
   the owner's yes when it comes. Landed in §2.2 and §2.14.
-- **OQ-4** — On Windows, "the same entry" falls back to `canonicalize`, which does not
-  see hard links. Whether `fs::copy` onto a hard link of itself truncates on Windows was
-  not checked (F1–F11 are macOS). *(deferred by evidence.)* Blocks no phase; the
-  release workflows build a Windows binary, so the risk is recorded here.
-  *Review round 1 of Phase 1, 2026-12-10:* no workflow runs a test or a check on
+- **OQ-4** — ~~On Windows, "the same entry" falls back to `canonicalize`, which does
+  not see hard links. Whether `fs::copy` onto a hard link of itself truncates on
+  Windows was not checked (F1–F11 are macOS). *(deferred by evidence.)* Blocks no
+  phase; the release workflows build a Windows binary, so the risk is recorded here.
+  Review round 1 of Phase 1, 2026-12-10: no workflow runs a test or a check on
   Windows, and this machine has no Windows target installed. Phase 1 therefore puts the
-  `canonicalize` comparison in a function compiled and tested on every platform (Phase
-  1 gate 9), so the only code no gate compiles is the one non-Unix line that calls it;
-  a typo there would first show in a release's Windows build. Whether the guard
-  *guards* on Windows (whether `fs::copy` onto itself truncates there at all, and the
-  hard-link gap) is shown by nothing. *(needs input: owner: whether to add a Windows
-  check, such as `cargo check --target x86_64-pc-windows-msvc` with that target
-  installed, or a CI job.)* Blocks no phase; it bears on the release after Phase 2.
-- **OQ-5** — Is `report (2) (2).txt` acceptable for a copy of `report (2).txt`
+  `canonicalize` comparison in a function compiled on every platform and tested on
+  Unix (Phase 1 gate 9), so the only code no gate compiles is the one non-Unix line
+  that calls it; a typo there would first show in a release's Windows build. Whether
+  the guard guards on Windows (whether `fs::copy` onto itself truncates there at all,
+  and the hard-link gap) is shown by nothing. (needs input: owner: whether to add a
+  Windows check, such as `cargo check --target x86_64-pc-windows-msvc` with that
+  target installed, or a CI job.) Blocks no phase; it bears on the release after
+  Phase 2.~~
+  **RESOLVED 2026-12-10, decided by the owner:** a CI job runs `panex-core`'s tests on
+  Windows. It lands with Phase 2, and the release after Phase 2 waits until it passes.
+  Phase 2's review settles its exact form (the workflow file and its triggers). It is
+  not a Phase 1 gate, and Phase 1 is unchanged. The hard-link gap stays a known limit:
+  on Windows, a hard link of the source in another folder is not recognised as the same
+  entry (Phase 1 gate 9 records it as behaviour on Unix). Landed in Phase 2's scope,
+  §2.14 and §2.15.
+- **OQ-5** — ~~Is `report (2) (2).txt` acceptable for a copy of `report (2).txt`
   (§2.4)? Decided yes, for agreement with the GUI; listed in case the owner disagrees.
-  *(design call: owner, non-blocking.)*
+  *(design call: owner, non-blocking.)*~~
+  **RESOLVED 2026-12-10, decided by the owner: accepted.** A copy of `report (2).txt`
+  is named `report (2) (2).txt`, as the GUI names it. §2.4 already says so; nothing
+  else changes.
 - **OQ-6** — Symlink cycles inside a copied folder still nest until a filesystem call
   fails (§1.1, §2.9). A candidate for a later spec, not a phase of this one.
   *(deferred by scope.)*
@@ -678,6 +694,12 @@ appears in the other; nothing a paste refuses changes any pane.*
     `OnClash::Refuse` for each entry, builds the status of §2.10, and keeps on the
     clipboard the cut entries that did not move. Every pane is re-read, as today.
   - A `#[cfg(test)]` constructor on `crates/panex-tui/src/app.rs:App` (§2.13).
+- **Scope, CI** (OQ-4, decided by the owner, 2026-12-10): a CI job that runs
+  `panex-core`'s tests on Windows, the first workflow to run any test or check there.
+  Phase 2's review settles its form: the workflow file, its triggers, and whether its
+  run is part of this phase's exit gate. The release after this phase waits until it
+  passes (§2.14). Its first run is also the first run on Windows of the core tests that
+  already exist, and of those Phase 1 adds outside `#[cfg(unix)]`.
 - **Exit gate:**
   1. Core, names: every row of §2.4's table, each as a test in a temp folder; a taken
      `(2)` gives `(3)`; a dangling link named `report (2).txt` makes it taken; on a
