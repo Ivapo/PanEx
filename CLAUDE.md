@@ -77,6 +77,7 @@ Do not put into any file or commit message:
 - the name of any private project of the owner, or of its folder
 - a path from the owner's machine, other than the methodology path below
 - anything about session logs or real prompts
+- a `Claude-Session:` trailer (the `Co-Authored-By:` line stays)
 
 Of the owner's other projects, only oko, qipi and mdview may be named.
 
