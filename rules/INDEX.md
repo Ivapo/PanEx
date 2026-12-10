@@ -4,7 +4,7 @@
 
 - **[core-config](core-config.md)** — generated 2026-12-10 · 1 source · 40/40 lines
   The shape of the config file, how it is loaded and saved, and how favorites and per-extension openers are looked up.
-- **[core-fs](core-fs.md)** — generated 2026-12-10 · 1 source · 78/80 lines
+- **[core-fs](core-fs.md)** — generated 2026-12-10 · 1 source · 80/80 lines
   The file operations of panex-core: what each one does, the error strings it returns, and how it behaves on overwrite and across volumes.
 - **[core-open](core-open.md)** — generated 2026-12-10 · 1 source · 60/60 lines
   How panex-core opens files and terminals on each operating system, including the two layers of quoting a command line passes through.

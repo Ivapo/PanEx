@@ -27,9 +27,9 @@ cursor; the selection is `selected_paths`.
 
 - The destination is the active pane's folder, never the focused folder.
 - Each entry goes to `copy_entry`, or `move_entry` after a cut. Nothing is checked or
-  asked first, so core's overwrite behaviour applies: pasting a copy into the folder it
-  came from empties the file, or every file in the folder; a same-named file elsewhere is
-  replaced.
+  asked first, so core's rules apply: a copy into the folder it came from is refused
+  (`Paste errors: Cannot copy '{name}' onto itself`), a cut there is a successful no-op,
+  and a same-named file elsewhere is replaced.
 - Errors do not stop the rest: `Pasted N item(s)`, `Paste errors: …`, `Nothing to paste`.
 - A cut clears the clipboard even if some moves failed; a copy stays.
 

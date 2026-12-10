@@ -2,5 +2,5 @@
 
 # Specs
 
-- **[safe-paste](safe-paste_spec.md)** — `px-001` · accepted · pending
+- **[safe-paste](safe-paste_spec.md)** — `px-001` · accepted · partial
   Paste never destroys what it touches: a copy into its own folder gets a new name, a folder is never pasted inside itself, and a same-named entry elsewhere is not silently replaced or merged.

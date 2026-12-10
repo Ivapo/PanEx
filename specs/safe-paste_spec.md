@@ -9,7 +9,7 @@ last_updated: 2026-12-10
 phases:
   - name: "Phase 1 — core refuses a copy onto the source itself"
     reviewed: 2026-12-10
-    shipped: null
+    shipped: 2026-12-10
     cut: null
     by: null
   - name: "Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped"
@@ -665,6 +665,22 @@ reads `Paste errors: Cannot copy '{name}' onto itself` where today it reads
 - **Close-out:** §2.15 row 1. Commits, in order: gates 1–8 (gate 10); the fix and
   gate 9; the rules. One push. Shipped date into `phases[0]`. No release follows
   (§2.14, OQ-3).
+- **Measured, 2026-12-10** (appended at close-out; nothing above is changed):
+  - Test first, on the gates commit: gates 1–5 failed and nothing else; `panex-core`
+    13 passed and 5 failed, `panex-tui` 79 passed and 1 ignored. Gates 1–4 returned
+    `Ok` with the source at 0 bytes (gate 2: both files). Gate 5 returned `Ok` with
+    `A/F` removed and `B/F` still a link; that `a.txt` was emptied first cannot be
+    observed once `A/F` is gone, so that part of the prediction is unmeasured.
+  - After the fix: gates 1–9 pass; `panex-core` 19 passed, `panex-tui` 79 passed and
+    1 ignored; `cargo check --workspace` passes. No existing test changed outcome.
+  - **Missed: "`rules/core-fs.md` gets shorter."** It went from 78 to 80 body lines,
+    at its cap of 80. Cause: the prediction counted the removed own-folder bullet but
+    not what replaces it. The refusal has to say which destinations are the source
+    (its own folder however spelled, a link, a hard link, and not a dangling link) and
+    that the comparison off Unix misses hard links. Move gains the explicit own-folder
+    no-op and the fallback's refusal. A first wording came to 84 lines and was
+    tightened to 80; no claim was dropped. Phase 2's split of `core-fs.md` (§2.15)
+    starts from a file with no room left.
 
 ### Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped
 
