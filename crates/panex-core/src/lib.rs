@@ -184,6 +184,16 @@ pub fn copy_entry(source: &str, dest_dir: &str) -> Result<String, String> {
         .ok_or_else(|| "Cannot determine file name".to_string())?;
     let dest_path = dest.join(file_name);
 
+    // `fs::copy` onto its own source truncates it and succeeds, however the
+    // destination reaches it: its own folder, a link to that folder, a hard
+    // link. Refuse before any write.
+    if fs::symlink_metadata(&dest_path).is_ok() && same_entry(&src, &dest_path) {
+        return Err(format!(
+            "Cannot copy '{}' onto itself",
+            file_name.to_string_lossy()
+        ));
+    }
+
     if src.is_dir() {
         copy_dir_recursive(&src, &dest_path)?;
     } else {
@@ -191,6 +201,33 @@ pub fn copy_entry(source: &str, dest_dir: &str) -> Result<String, String> {
     }
 
     Ok(dest_path.to_string_lossy().to_string())
+}
+
+/// Whether two paths reach the same file or folder after following links.
+/// Any error on either path, as on a dangling link, means no.
+#[cfg(unix)]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+/// Elsewhere by canonical path, which does not see hard links.
+#[cfg(not(unix))]
+fn same_entry(a: &Path, b: &Path) -> bool {
+    same_entry_by_path(a, b)
+}
+
+/// Compiled on every platform so that the non-Unix `same_entry` is tested
+/// here, on Unix, where nothing else calls it.
+#[cfg_attr(unix, allow(dead_code))]
+fn same_entry_by_path(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<(), String> {
@@ -473,6 +510,17 @@ pub fn move_entry(source: &str, dest_dir: &str) -> Result<String, String> {
         .file_name()
         .ok_or_else(|| "Cannot determine file name".to_string())?;
     let dest_path = dest.join(file_name);
+
+    // Into its own folder, however spelled, a move is already done. Saying so
+    // here keeps a failing rename from falling back to a copy onto the
+    // source. If either side fails to canonicalize, it is not its own folder.
+    let own_folder = match (src.parent().map(fs::canonicalize), fs::canonicalize(&dest)) {
+        (Some(Ok(parent)), Ok(dest_canon)) => parent == dest_canon,
+        _ => false,
+    };
+    if own_folder {
+        return Ok(dest_path.to_string_lossy().to_string());
+    }
 
     // Try fast rename first (works on same volume)
     match fs::rename(&src, &dest_path) {
@@ -787,6 +835,30 @@ mod copy_move_tests {
         assert_eq!(
             (t.err(&r), t.read("d/x.txt"), t.read("s/x.txt")),
             (None, "hello".to_string(), "hello".to_string())
+        );
+    }
+
+    /// Gate 9: the comparison non-Unix `same_entry` uses. It follows links,
+    /// says no on any error, and does not see a hard link, which is the
+    /// Windows gap of px-001's OQ-4, recorded here as behaviour.
+    #[cfg(unix)]
+    #[test]
+    fn same_entry_by_path_follows_links_not_hard_links() {
+        let t = TempDir::new("gate9");
+        t.mkdir("d");
+        t.write("d/x.txt", "hello");
+        std::os::unix::fs::symlink(t.path("d"), t.path("alias")).unwrap();
+        std::os::unix::fs::symlink(t.path("nowhere"), t.path("dangling")).unwrap();
+        fs::hard_link(t.path("d/x.txt"), t.path("hard.txt")).unwrap();
+        let same = |a: &str, b: &str| same_entry_by_path(&t.path(a), &t.path(b));
+        assert_eq!(
+            (
+                same("d/x.txt", "alias/x.txt"),
+                same("dangling", "dangling"),
+                same("dangling", "d/x.txt"),
+                same("d/x.txt", "hard.txt"),
+            ),
+            (true, false, false, false)
         );
     }
 }
