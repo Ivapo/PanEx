@@ -3,12 +3,12 @@ id: px-001
 title: safe-paste
 note: >
   Paste never destroys what it touches: a copy into its own folder gets a new name, a folder is never pasted inside itself, and a same-named entry elsewhere is not silently replaced or merged.
-status: draft
+status: accepted
 last_updated: 2026-12-10
 
 phases:
   - name: "Phase 1 — core refuses a copy onto the source itself"
-    reviewed: null
+    reviewed: 2026-12-10
     shipped: null
     cut: null
     by: null
@@ -109,7 +109,8 @@ px-001 covers (a), (b) and (c), and nothing else from the paste code. Explicitly
   case-insensitive volume `Report.txt` takes `report.txt`.
 - **The same entry**: two paths that reach the same file or folder after following
   links. On Unix, equal `(dev, ino)` from `fs::metadata`; elsewhere, equal
-  `fs::canonicalize`.
+  `fs::canonicalize`. If either call fails on either path, as on a dangling link, the
+  two are not the same entry: the answer is no, never an error.
 
 ## 2. Design
 
@@ -131,6 +132,11 @@ temporary folder, against `std` and not against panex:
 | F9 | `fs::create_dir` on an existing folder | `Err(AlreadyExists)` |
 | F10 | `Path::new("/a/bc").starts_with("/a/b")` | false (per component) |
 | F11 | `std::env::temp_dir()` | under `/var`, which canonicalizes to `/private/var` |
+| F12 | `rename(A/F, B/F)`, `A/F` a folder, `B/F` a symlink to `A/F` | `Err(ENOTDIR)`; nothing changes |
+| F13 | `rename(A/x, B/x)`, `B/x` a hard link of `A/x` | `Ok`; both names remain |
+
+F12 and F13 were added in review round 1, on the same day and volume, by calling
+`rename(2)` directly, which is what `std::fs::rename` calls on Unix.
 
 F2, F3 and F4 are why "own folder" and "the same entry" are not a string comparison:
 a pane can reach a folder through a symlink (F11 makes every test do so on macOS),
@@ -188,11 +194,36 @@ calling `fs::rename` or the copy fallback. Today the same result comes from
 `fs::rename` doing nothing (F5); making it explicit removes the path where a failing
 rename falls through to `copy_entry` onto the source and then deletes it. The no-op is
 for the own folder only: a hard link of the source, or a link to it, in *another*
-folder is a clash, which `move_entry` refuses from Phase 2 (§2.7).
+folder is a clash, which `move_entry` refuses from Phase 2 (§2.7). Until then those
+cases keep today's behaviour: onto a hard link, `fs::rename` succeeds and changes
+nothing (F13); onto a link to a source file, it replaces the link (F6).
+
+The copy refusal also closes one loss in `move_entry`: a folder `A/F` moved into `B`
+where `B/F` is a link to `A/F`. The rename fails (F12), the fallback calls
+`copy_entry`, which today copies `A/F` onto itself through the link, emptying every
+file, and then `move_entry` removes `A/F`. From Phase 1, `copy_entry` refuses, and
+`move_entry` returns that error with `A/F` intact. The message says "copy" for a
+move; that stays.
 
 This is the whole of Phase 1, and it is the smallest change after which (a) cannot
-lose data: the TUI still calls `copy_entry`, gets the error, and shows
-`Paste errors: Cannot copy 'report.txt' onto itself`.
+lose data.
+
+**What the TUI shows after Phase 1 alone** (decision, recorded). The TUI is not
+changed, so `crates/panex-tui/src/input.rs:paste_clipboard` reports every core error
+as `Paste errors: {errors joined with ", "}`, and a paste with no error as
+`Pasted {n} item(s)`:
+
+- A copy pasted into its own folder: `Paste errors: Cannot copy 'report.txt' onto
+  itself`. The file is unchanged, and the copy stays on the clipboard.
+- Several items, some refused: `Paste errors: …` lists the refusals only; the items
+  that pasted are not counted. Today's format; §2.10's counts come with Phase 2.
+- A cut pasted into its own folder: `Pasted 1 item(s)`, and the clipboard is
+  cleared, both as today. §2.5's `Already here` comes with Phase 2.
+
+No TUI test gates these texts in Phase 1, because a TUI test needs `App::new()`,
+which reads the real config (§2.13), and the test constructor comes with Phase 2.
+What Phase 1 gates is the exact core string; the TUI's wrapping is today's code,
+unchanged; and Phase 2's TUI gates test the paste end to end.
 
 ### 2.4 A copy into its own folder: the new name (decision, recorded)
 
@@ -415,17 +446,29 @@ call.
 - **The config**: no new test calls `App::new()`, which reads `~/.panex/config.toml`
   and the start directory. Phase 2 adds a `#[cfg(test)]` constructor on
   `crates/panex-tui/src/app.rs:App` that takes a start folder, uses
-  `PanexConfig::default()`, and sets `oko_available: false` without probing. Gate:
-  the count of `App::new()` in `crates/panex-tui/src/` stays at 22 (1 in `main.rs`,
-  21 in tests, on 2026-12-10).
+  `PanexConfig::default()`, and sets `oko_available: false` without probing. Gate of
+  Phases 2 and 3: the count of `App::new()` in `crates/panex-tui/src/` stays at 22
+  (1 in `main.rs`, 21 in tests, on 2026-12-10), counted with
+  `grep -rn 'App::new()' crates/panex-tui/src | wc -l`. Phase 1 does not touch the
+  TUI crate at all, and gates that instead (its gate 12).
 - **oko**: tests run with a `PATH` that has no `oko`. oko can be installed beside the
   rustup proxies, so dropping that directory drops `cargo` too; use the toolchain's own
-  directory instead:
+  directory instead. A cargo config may name a `rustc-wrapper` by bare name (on the
+  owner's machine, `sccache`), which the short `PATH` no longer finds, and then every
+  build fails before compiling. So the wrapper is passed by absolute path; when none
+  is installed it is set empty, which cargo treats as no wrapper:
 
   ```bash
   TC="$(dirname "$(rustup which cargo)")"
-  env PATH="$TC:/usr/bin:/bin" sh -c '! command -v oko && cargo test -p panex-core -p panex-tui'
+  W="$(command -v sccache || true)"
+  env RUSTC_WRAPPER="$W" PATH="$TC:/usr/bin:/bin" \
+    sh -c '! command -v oko && cargo test -p panex-core -p panex-tui'
   ```
+
+  Measured in review round 1 of Phase 1, 2026-12-10, on unchanged code: the earlier
+  form of this command failed with `could not execute process 'sccache rustc -vV'`;
+  this one passes, `cargo check --workspace` passes, and the tests read 10 passed in
+  `panex-core`, and 79 passed and 1 ignored in `panex-tui`.
 
 ### 2.14 Release: what shipping the fix needs (decision, recorded: by the owner, 2026-12-10)
 
@@ -459,7 +502,7 @@ release step, and every step below still needs the owner's yes when it comes.
 
 | Phase | `rules/` | User-facing docs |
 |---|---|---|
-| 1 | `core-fs.md`: Copy loses the "into the source's own folder" bullet and gains the refusal; Move states the explicit no-op. `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0 | none: an error where there was silent loss needs no instructions |
+| 1 | `core-fs.md`, by `/sync-rules` from the code, so at least: Copy's "Nothing checks for … source = destination" and its "into the source's own folder" bullet give way to the refusal and its string; Move states the explicit own-folder no-op, and that its fallback no longer reaches the source through a link (F12). `tui-file-actions.md`: the Paste bullet drops "empties the file"; net lines ≤ 0, so it stays within 70 | none: an error where there was silent loss needs no instructions |
 | 2 | split `core-fs.md` (78/80) into `core-fs.md` and a new `core-paste.md` (copy, move, `paste_entry`, names, guards, the clash refusal); split `tui-file-actions.md` (70/70) into it and a new `tui-paste.md` (clipboard, paste, status, clipboard after a cut) | `crates/panex-tui/README.md` Features: one line on own-folder copies and clashes |
 | 3 | `tui-paste.md`: the dialog; `tui-keys.md` (90/100): the dialog's keys; `tui-render.md` (85/90): the dialog's drawing | `crates/panex-tui/README.md`: the paste line names the three choices; the help overlay's key hints (`crates/panex-tui/src/ui.rs`) |
 
@@ -504,6 +547,15 @@ instead, rather than a cap being raised.
   see hard links. Whether `fs::copy` onto a hard link of itself truncates on Windows was
   not checked (F1–F11 are macOS). *(deferred by evidence.)* Blocks no phase; the
   release workflows build a Windows binary, so the risk is recorded here.
+  *Review round 1 of Phase 1, 2026-12-10:* no workflow runs a test or a check on
+  Windows, and this machine has no Windows target installed. Phase 1 therefore puts the
+  `canonicalize` comparison in a function compiled and tested on every platform (Phase
+  1 gate 9), so the only code no gate compiles is the one non-Unix line that calls it;
+  a typo there would first show in a release's Windows build. Whether the guard
+  *guards* on Windows (whether `fs::copy` onto itself truncates there at all, and the
+  hard-link gap) is shown by nothing. *(needs input: owner: whether to add a Windows
+  check, such as `cargo check --target x86_64-pc-windows-msvc` with that target
+  installed, or a CI job.)* Blocks no phase; it bears on the release after Phase 2.
 - **OQ-5** — Is `report (2) (2).txt` acceptable for a copy of `report (2).txt`
   (§2.4)? Decided yes, for agreement with the GUI; listed in case the owner disagrees.
   *(design call: owner, non-blocking.)*
@@ -530,37 +582,73 @@ push. Predictions are written before any build, and each gate can fail.
 
 *Produces the observable: yes. After a copy pasted into its own folder, every pane
 shows the file at its real size, where today it shows 0 bytes, and the status line
-says what happened instead of `Pasted 1 item(s)`.*
+reads `Paste errors: Cannot copy '{name}' onto itself` where today it reads
+`Pasted 1 item(s)`. §2.3 lists what the TUI shows after this phase alone.*
 
 - **Scope:**
-  - `crates/panex-core/src/lib.rs`: a private helper deciding "the same entry" (§1.2):
-    `(dev, ino)` of `fs::metadata` on Unix, `fs::canonicalize` equality elsewhere.
-  - `crates/panex-core/src/lib.rs:copy_entry`: if `dest_path` is taken and is the same
-    entry as the source, `Err("Cannot copy '{name}' onto itself")` before any write.
+  - `crates/panex-core/src/lib.rs`: two private functions deciding "the same entry"
+    (§1.2). `same_entry_by_path(a, b)` compares `fs::canonicalize` of both; it is
+    compiled on every platform, with `#[cfg_attr(unix, allow(dead_code))]`.
+    `same_entry(a, b)` compares `(dev, ino)` of `fs::metadata` on Unix, and calls
+    `same_entry_by_path` elsewhere. In both, an error on either path means not the
+    same entry. The only line no gate compiles is that one non-Unix call (OQ-4).
+  - `crates/panex-core/src/lib.rs:copy_entry`: if `dest_path` is taken
+    (`symlink_metadata` succeeds) and `same_entry(source, dest_path)`,
+    `Err("Cannot copy '{name}' onto itself")` before any write.
   - `crates/panex-core/src/lib.rs:move_entry`: into the source's own folder (§1.2),
-    `Ok(dest_path)` without `fs::rename` or the copy fallback (§2.3).
+    `Ok(dest_path)` without `fs::rename` or the copy fallback (§2.3). If either side
+    fails to canonicalize, it is not the own folder and the move goes on as today.
   - No TUI change: `crates/panex-tui/src/input.rs:paste_clipboard` already reports a
-    core error as `Paste errors: …`.
-  - Tests in a `#[cfg(test)]` module of `crates/panex-core/src/lib.rs` (§2.13).
-- **Exit gate:**
-  1. `copy_into_own_folder_keeps_the_file`: `x.txt` holding `hello` in a temp folder;
-     `copy_entry(x, folder)` is `Err` and `x.txt` still reads `hello`. **Written and
-     run first, on unchanged code, where it must fail**; the failure is quoted in the
-     test commit's message.
-  2. The same for a folder holding `a.txt` and `sub/b.txt`: `Err`, both files keep
-     their bytes.
-  3. Unix: the folder named through a symlink to it: `Err`, intact.
-  4. Unix: `d/x.txt` a hard link of `x.txt`; `copy_entry(x, d)`: `Err`, intact.
-  5. `move_entry(x, own folder)`: `Ok`, `x.txt` present with its bytes.
-  6. `copy_entry(x, other empty folder)`: `Ok`, the copy reads `hello`.
-  7. `cargo check --workspace` passes, and the test command of §2.13 passes.
-  8. `App::new()` count in `crates/panex-tui/src/` is still 22.
-- **Predictions:** gates 1–4 fail on today's code with `copy_entry` returning `Ok`
-  and the source at 0 bytes (gate 2: both files). They pass after. Gates 5 and 6 pass
-  before and after. No existing test changes outcome. `rules/core-fs.md` gets shorter.
-  The §2.12 GUI row G1 changes with this phase and is not verified by any gate.
-- **Close-out:** §2.15 row 1. Commits: the failing tests, then the fix, then the
-  rules; one push. Shipped date into `phases[0]`. No release follows (§2.14, OQ-3).
+    core error as `Paste errors: …` (§2.3).
+  - Tests in a new module, `#[cfg(test)] mod copy_move_tests`, in
+    `crates/panex-core/src/lib.rs`. The existing `tests` module is macOS and Linux
+    only, and this one is not. The gates marked Unix below sit under `#[cfg(unix)]`.
+    Temp folders as §2.13. **No assertion prints an absolute path**, because a failure
+    is quoted in a public commit message (gate 10): compare `result.err()` (a failing
+    `Ok` then prints `None`), compare file contents, and name entries relative to the
+    temp folder.
+- **Exit gate:** each numbered test below is a test in `copy_move_tests`.
+  1. `x.txt` holding `hello`; `copy_entry(x, its folder)` gives exactly
+     `Err("Cannot copy 'x.txt' onto itself")`; `x.txt` still reads `hello`.
+  2. A folder `F` holding `a.txt` and `sub/b.txt`; `copy_entry(F, its parent)` gives
+     `Err("Cannot copy 'F' onto itself")`; both files keep their bytes.
+  3. Unix: the folder named through a symlink to it, `copy_entry(x, alias)`: the
+     error of gate 1; `x.txt` intact.
+  4. Unix: `d/x.txt` a hard link of `x.txt`; `copy_entry(x, d)`: the error of
+     gate 1; intact.
+  5. Unix: `A/F` a folder holding `a.txt`, `B/F` a symlink to `A/F`;
+     `move_entry(A/F, B)` gives `Err("Cannot copy 'F' onto itself")`; `A/F/a.txt`
+     still reads `hello`, and `B/F` is still a link (§2.3, F12).
+  6. `move_entry(x, its folder)`: `Ok`, the returned path's file name is `x.txt`,
+     and `x.txt` keeps its bytes.
+  7. `move_entry(x, another empty folder)`: `Ok`; `x.txt` is gone from its folder
+     and is in the other one, reading `hello`. A too-wide own-folder check fails this.
+  8. `copy_entry(x, another empty folder)`: `Ok`; the copy reads `hello` and the
+     source is unchanged.
+  9. Unix (every case makes a link): `same_entry_by_path`: `x.txt` and
+     `alias/x.txt` (the folder through a symlink) are the same; a dangling link and
+     anything are not; `x.txt` and a hard link of it are *not*, which records OQ-4's
+     gap as behaviour.
+  10. **Test first.** Gates 1–8 use no new code, and land in one commit before the
+      fix. On that commit, the test command of §2.13 with `--no-fail-fast` added
+      fails exactly gates 1–5 and nothing else, in both crates (without it, cargo
+      stops after `panex-core` and runs no TUI test). Its commit message quotes each failing test's name and assertion
+      message. A second person reproduces it by checking out that commit and running
+      the command.
+  11. On the last commit: `cargo check --workspace` passes, and the test command of
+      §2.13 passes. After the rules commit, `spec-lint` reports 0 errors, so
+      `rules/tui-file-actions.md` is within its 70-line cap.
+  12. `git diff --name-only main...HEAD -- crates/` lists
+      `crates/panex-core/src/lib.rs` and nothing else.
+- **Predictions:** on today's code, gates 1–4 fail with `copy_entry` returning `Ok`
+  and the source at 0 bytes (gate 2: both files). Gate 5 fails with `move_entry`
+  returning `Ok`, `a.txt` emptied and `A/F` removed. All five pass after. Gates 6–8
+  pass before and after. Gate 9 exists only after. No existing test changes outcome.
+  `rules/core-fs.md` gets shorter. The §2.12 GUI row G1 changes with this phase, and
+  no gate verifies it.
+- **Close-out:** §2.15 row 1. Commits, in order: gates 1–8 (gate 10); the fix and
+  gate 9; the rules. One push. Shipped date into `phases[0]`. No release follows
+  (§2.14, OQ-3).
 
 ### Phase 2 — paste_entry: a new name in its own folder, nothing inside itself, a clash skipped
 
